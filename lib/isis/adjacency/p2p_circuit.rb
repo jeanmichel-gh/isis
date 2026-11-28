@@ -86,6 +86,12 @@ module ISIS
       @levels.each_value { |l| l.originator&.changed("addresses on #{@name} changed") }
     end
 
+    # This end's IPv6 link-local addresses, sent in the hellos' TLV 232.
+    # The router sets them again when the host's change (Router#
+    # refresh_link_locals); the next hello carries them. Nothing in an LSP
+    # names them, so no LSP is generated again.
+    attr_accessor :ipv6_addresses
+
     # +levels+ is the levels this circuit runs, each with its database,
     # originator and key: { 1 => { database:, originator:, area_key: } }.
     # Without it, the circuit runs Level 1 with +database+, +originator+

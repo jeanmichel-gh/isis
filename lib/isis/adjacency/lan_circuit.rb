@@ -85,6 +85,10 @@ module ISIS
                 :originator, :pseudonode
     attr_accessor :areas, :priority, :hello_interval, :dis_hello_interval, :hello_multiplier, :hello_key, :metric,
                   :area_key, :decision
+    # This end's IPv6 link-local addresses, sent in the hellos' TLV 232.
+    # The router sets them again when the host's change (Router#
+    # refresh_link_locals); the next hello carries them.
+    attr_accessor :ipv6_addresses
 
     def initialize(transport:, scheduler:, log:, name:, system_id:, snpa:, level: 1, areas: ["49.0001"],
                    priority: PRIORITY, local_circuit_id: 1, hello_interval: HELLO_INTERVAL,
