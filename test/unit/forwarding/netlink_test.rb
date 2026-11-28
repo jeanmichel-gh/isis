@@ -392,4 +392,43 @@ class TestForwardingNetlink < Minitest::Test
                                                                 device: "sr0"))
     assert_empty @socket.sent
   end
+
+  # --- SRv6 backups and local routes. As above, captured from iproute2
+  # 6.19 with strace on Linux 7.0, 2026-11-28, with ac ifindex 3:
+  #
+  #   ip -6 route add 2001:db8:e::1/128 encap seg6 mode encap.red segs fc00:0:9::1,fc00:0:9::2 dev ac proto 187 metric 121
+  #
+  # RTA_ENCAP 3400 1680 holds SEG6_IPTUNNEL_SRH 3000 0100: mode 03000000
+  # encap.red, then the SRH, 00 next header, 04 Hdr Ext Len (two SIDs),
+  # 04 type, 01 Segments Left, 01 Last Entry, 00 flags, 0000 tag, then
+  # the SIDs last first. RTA_ENCAP_TYPE 0500, LWTUNNEL_ENCAP_SEG6.
+  def test_an_srv6_backup_is_iproute2s
+    m = sid_netlink.seg6_message("2001:db8:e::1/128", %w[fc00:0:9::1 fc00:0:9::2], 3, priority: 121)
+    assert_equal RTMSG_SID + "1400010020010db8000e00000000000000000001" "34001680" "300001000300000000040401010000" "00" \
+                 "fc000000000900000000000000000002" "fc000000000900000000000000000001" \
+                 "060015000500" "0000" "0800060079000000" "0800040003000000", body(m)
+  end
+
+  #   ip -6 route add local 2001:db8:b::1/128 dev lo table main proto 187 metric 21
+  #
+  # rtmsg type 02, RTN_LOCAL; RTA_DST, RTA_PRIORITY, RTA_OIF lo (1).
+  def test_a_local_route_is_iproute2s
+    m = sid_netlink.local_message("2001:db8:b::1", 1)
+    assert_equal "0a800000febb000200000000" "08000f00fe000000" "1400010020010db8000b00000000000000000001" \
+                 "0800060015000000" "0800040001000000", body(m)
+  end
+
+  # An SRv6 backup operation goes out of its adjacency's interface at the
+  # backup priority, 21 + 100.
+  def test_apply_an_srv6_backup
+    nl = sid_netlink
+    a = ISIS::Spf::Adjacency.new(circuit: "ab", neighbor: "\x00\x00\x00\x00\x00\x02".b, circuit_id: 1, address6: "fe80::2")
+    @socket.queue(ack(1))
+    assert nl.apply(ISIS::Forwarding::BackupOperation.new(kind: :install, prefix: "2001:db8:ff::3/128", family: :ipv6,
+                                                          adjacency: a, sids: %w[fc00:0:5:2:: fc00:0:3:1::]))
+    sent = hex(@socket.sent.last)
+    assert_includes sent, "0800060079000000", "priority 121"
+    assert_includes sent, "0800040002000000", "out of ab"
+    assert_includes sent, "fc000000000300010000000000000000fc000000000500020000000000000000", "the SIDs, last first"
+  end
 end

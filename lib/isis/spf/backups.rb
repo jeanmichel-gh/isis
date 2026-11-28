@@ -38,8 +38,10 @@ module ISIS
     class Backups
       # A route's backup: the adjacency it leaves on, the labels top first,
       # and the repair it encodes. +fallback+ is true for a link backup
-      # taken because node protection found none.
-      Backup = Struct.new(:adjacency, :labels, :repair, :fallback) do
+      # taken because node protection found none. An SRv6 backup
+      # (Srv6Backups) has +sids+, in the order the packet visits them, and
+      # no labels.
+      Backup = Struct.new(:adjacency, :labels, :repair, :fallback, :sids) do
         def protected? = true
 
         # :node or :link, what it protects against.
@@ -86,10 +88,13 @@ module ISIS
         @seconds = 0.0
       end
 
+      # :mpls, the data plane the backups are for; Srv6Backups's is :srv6.
+      def data_plane = :mpls
+
       def compute
         started = @clock&.now
-        graph = Graph.from_database(@database, algorithm: @algorithm, definition: @definition, policy: @policy)
-        ti = TiLfa.new(graph, root: @root)
+        graph = build_graph
+        ti = TiLfa.new(graph, root: @root, max_depth: max_depth)
         @adjacencies.each do |node, _metric, adj|
           mode = @interfaces[adj.circuit] or next
 
@@ -106,6 +111,12 @@ module ISIS
       end
 
       private
+
+      def build_graph
+        Graph.from_database(@database, algorithm: @algorithm, definition: @definition, policy: @policy)
+      end
+
+      def max_depth = TiLfa::MAX_DEPTH
 
       def protect(graph, ti, neighbor, adj, mode)
         link = ti.link(neighbor)

@@ -109,6 +109,17 @@ module ISIS
 
       def mac(name) = File.read(File.join(@sysfs, name, "address")).strip
 
+      # The host's global IPv6 addresses, on any interface: scope 0 in
+      # if_inet6.
+      def addresses6
+        return [] unless File.exist?(@if_inet6)
+
+        File.foreach(@if_inet6).filter_map do |line|
+          hex, _, _, scope, = line.split
+          IPAddr.new_ntoh([hex].pack("H*")).to_s if scope == "00"
+        end.uniq
+      end
+
       # The interface's link-local addresses: scope 0x20 in if_inet6.
       def link_local(name)
         return [] unless File.exist?(@if_inet6)

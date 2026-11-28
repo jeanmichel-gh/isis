@@ -74,6 +74,13 @@ module ISIS
       # The kernel's action numbers, which are not RFC 8986's codepoints:
       # End.X is 2 here and 5 in the registry, End.DT6 7 and 18.
       SEG6_LOCAL_ACTIONS = { "End" => 1, "End.X" => 2, "End.DT6" => 7 }.freeze
+      # SRv6 encapsulation, linux/lwtunnel.h and seg6_iptunnel.h: the
+      # SEG6_IPTUNNEL_SRH attribute, a u32 mode then an SRH (seg6.h); the
+      # modes encap 1 and encap.red 3.
+      LWTUNNEL_ENCAP_SEG6 = 5
+      SEG6_IPTUNNEL_SRH = 1
+      SEG6_MODES = { "encap" => 1, "encap.red" => 3 }.freeze
+      RTN_LOCAL = 2
       AF_MPLS = 28
       # RFC 3032 section 2.1: "A value of 3 represents the Implicit NULL
       # Label", a label never sent: the stack is popped instead.
@@ -118,6 +125,7 @@ module ISIS
         return apply_label(operation) if operation.is_a?(LabelOperation)
         return apply_backup(operation) if operation.is_a?(BackupOperation)
         return apply_sid(operation) if operation.is_a?(SidOperation)
+        return apply_local(operation) if operation.is_a?(LocalOperation)
 
         route = operation.route
         message =
@@ -145,6 +153,10 @@ module ISIS
         message =
           if operation.kind == :withdraw
             delete_message(operation.family, operation.prefix, priority: backup_priority)
+          elsif operation.sids
+            a = operation.adjacency
+            seg6_message(operation.prefix, operation.sids, ifindex(@interfaces.fetch(a.circuit, a.circuit)),
+                         priority: backup_priority)
           else
             a = operation.adjacency
             gateway = a.next_hop(operation.family)
@@ -180,6 +192,15 @@ module ISIS
           else
             seg6local_message(own.sid, own.behavior, ifindex(operation.device))
           end
+        @log.debug("netlink #{operation}, priority #{@priority}")
+        request(message, operation.to_s)
+      end
+
+      # One of this system's addresses as a local route in the main table,
+      # in or out (Srv6Table).
+      def apply_local(operation)
+        prefix = "#{operation.address}/128"
+        message = operation.kind == :withdraw ? delete_message(:ipv6, prefix) : local_message(operation.address, ifindex("lo"))
         @log.debug("netlink #{operation}, priority #{@priority}")
         request(message, operation.to_s)
       end
@@ -278,6 +299,42 @@ module ISIS
                 attr(RTA_PRIORITY, [priority].pack("L")) + attr(RTA_OIF, [ifindex].pack("l"))
         header(RTM_NEWROUTE, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE,
                rtmsg(:ipv6, 128, RT_SCOPE_UNIVERSE, RTN_UNICAST) + attrs)
+      end
+
+      # RTM_NEWROUTE for +prefix+ through an SRv6 encapsulation of +sids+,
+      # in visiting order, in +mode+, out of +ifindex+: RTA_ENCAP_TYPE
+      # LWTUNNEL_ENCAP_SEG6 and a nested RTA_ENCAP holding
+      # SEG6_IPTUNNEL_SRH, the mode as a u32 and then the SRH: next header
+      # 0, Hdr Ext Len 2 per SID, type 4, Segments Left and Last Entry the
+      # SIDs less one, no flags, tag 0, then the SIDs last first (RFC 8754
+      # section 2). With encap.red the kernel leaves the first SID out of
+      # the SRH itself. No gateway: the kernel routes the packet by its
+      # first SID, whatever the route says (measured, step 5). The layout
+      # is iproute2 6.19's for `ip -6 route add P encap seg6 mode encap.red
+      # segs A,B dev D proto 187 metric 121`, captured with strace on Linux
+      # 7.0 (2026-11-28), with RTA_TABLE first.
+      def seg6_message(prefix, sids, ifindex, mode: "encap.red", priority: backup_priority)
+        addr, len = split(prefix)
+        n = sids.size
+        srh = [0, 2 * n, 4, n - 1, n - 1, 0, 0].pack("C6n") + sids.reverse.map { IPAddr.new(_1).hton }.join
+        encap = attr(SEG6_IPTUNNEL_SRH, [SEG6_MODES.fetch(mode)].pack("L") + srh)
+        attrs = attr(RTA_TABLE, [@table].pack("L")) + attr(RTA_DST, addr.hton) + attr(RTA_ENCAP | NLA_F_NESTED, encap) +
+                attr(RTA_ENCAP_TYPE, [LWTUNNEL_ENCAP_SEG6].pack("S")) + attr(RTA_PRIORITY, [priority].pack("L")) +
+                attr(RTA_OIF, [ifindex].pack("l"))
+        header(RTM_NEWROUTE, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE,
+               rtmsg(:ipv6, len, RT_SCOPE_UNIVERSE, RTN_UNICAST) + attrs)
+      end
+
+      # RTM_NEWROUTE for +address+/128 as a local route in this adapter's
+      # table, on +ifindex+ (lo), as iproute2 6.19 sends `ip -6 route add
+      # local A/128 dev lo table main proto 187 metric 21`: rtmsg type
+      # RTN_LOCAL, scope universe; RTA_DST, RTA_PRIORITY, RTA_OIF. Captured
+      # with strace on Linux 7.0, 2026-11-28, with RTA_TABLE first.
+      def local_message(address, ifindex)
+        attrs = attr(RTA_TABLE, [@table].pack("L")) + attr(RTA_DST, IPAddr.new(address).hton) +
+                attr(RTA_PRIORITY, [@priority].pack("L")) + attr(RTA_OIF, [ifindex].pack("l"))
+        header(RTM_NEWROUTE, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE,
+               rtmsg(:ipv6, 128, RT_SCOPE_UNIVERSE, RTN_LOCAL) + attrs)
       end
 
       # RTM_DELROUTE for +prefix+. Scope RT_SCOPE_NOWHERE and type zero

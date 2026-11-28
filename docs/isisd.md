@@ -156,11 +156,25 @@ interface's neighbour gets a backup, a next hop and the labels to push,
 computed before the failure (`docs/ti-lfa.md`). `link` protects against
 the link failing; `node` against the neighbour failing, and where
 nothing avoids the neighbour, as for its own prefixes, against the link.
-It needs `segment_routing`, and a point-to-point interface. `show.routes`, `show.labels` and `show.ti_lfa` show the
+It needs `segment_routing` or `srv6`, and a point-to-point interface. `show.routes`, `show.labels` and `show.ti_lfa` show the
 backups. With `forwarding: true`, each IP backup is installed beside its
 route at a worse priority, and isisd sets `ignore_routes_with_linkdown`,
 so the kernel takes it when the link loses carrier. `policy.ti_lfa`
 changes an interface's mode while isisd runs.
+
+With `srv6`, IPv6 routes are protected over SRv6 (RFC 9855 section 7.2,
+`docs/design/srv6.md`): the same P and Q, each node segment the node's
+End SID, each adjacency segment its End.X SID, a node's End SID left out
+before another of its SIDs, and the list ending in Q's End.DT6. The
+backup is an `encap seg6 mode encap.red` route. A Q with no End.DT6 SID,
+as FRR sends none, leaves the route `unprotected`, `no_decap_sid`. The
+kernel routes the encapsulated packet by its first SID alone, so where
+this system's own route to that SID goes through the failure, and to the
+first hop's End SID too, the route is `unprotected`,
+`first_sid_through_failure`. With `segment_routing` as well, IPv4 routes
+keep their MPLS backups. For End.DT6 to deliver to this system's own
+addresses, isisd adds each global IPv6 address inside its
+`ipv6_prefixes` as a local route in the main table.
 
 ```yaml
 interfaces:
@@ -376,12 +390,12 @@ Every method:
 | `show.adjacencies` | | each neighbour per level: system ID, hostname, state, address, hold; `bfd`, `waiting`, `up` or `down`, when it has a BFD session |
 | `show.database` | `level` | each LSP: ID, hostname, sequence, checksum, lifetime, ATT, P, OL |
 | `show.topology` | `level`, required | one level's LSDB by node: neighbors, prefixes, interface addresses, flags, reachable, link attributes for flex-algo; a node's SRv6 `locators` and `end_sids`, and a neighbour's `end_x_sids`, as sent, when it has them |
-| `show.routes` | `level` | each route: prefix, metric, external, up/down, next hops; `locator: true` and its `algorithm` for a route to an SRv6 locator; with SR its `sid` and each next hop's `label`; with TI-LFA its `backup` (next hop, interface, `labels` top first, `case`, `protects` node or link, `fallback` when a node interface fell back to the link, `path` the repair's routers by hostname to Q, `p` and `q`), `{ ecmp: true }`, or `unprotected` and why |
+| `show.routes` | `level` | each route: prefix, metric, external, up/down, next hops; `locator: true` and its `algorithm` for a route to an SRv6 locator; with SR its `sid` and each next hop's `label`; with TI-LFA its `backup` (next hop, interface, `labels` top first, or over SRv6 `sids` in order and `mode` `encap.red`, `case`, `protects` node or link, `fallback` when a node interface fell back to the link, `path` the repair's routers by hostname to Q, `p` and `q`), `{ ecmp: true }`, or `unprotected` and why |
 | `show.labels` | `level` | the SR label table: in-label, kind, prefix or neighbour, op (swap, php, pop), next hops with their out-label (3 is a pop), and the `algorithm`, 0 or a flex-algo's; with TI-LFA an algorithm 0 prefix's `backup` as on its route |
 | `show.flex_algo` | | `enabled`, the `configured` algorithms; per level the algorithms this system takes part in, and for each configured one the winning FAD with its origin, whether isis4r can run it, `participating`, the `reason` when not, every FAD offered (`candidates`, the winner first), the `routes` of each algorithm it takes part in (prefix, metric, next hops), and the `findings` on the FADs read |
-| `show.ti_lfa` | | `enabled`, the interfaces with `ti_lfa`; per level each protected interface with its neighbour, the mode, how many routes are protected, by ECMP, by the link as a fallback, and unprotected by reason, the `algorithm`, 0 or a flex-algo's, and the last computations' trees and milliseconds, all algorithms together (`docs/ti-lfa.md`) |
+| `show.ti_lfa` | | `enabled`, the interfaces with `ti_lfa`; per level each protected interface with its neighbour, the mode, how many routes are protected, by ECMP, by the link as a fallback, and unprotected by reason, the `algorithm`, 0 or a flex-algo's, the `data_plane`, `mpls` or `srv6`, and the last computations' trees and milliseconds, all algorithms together (`docs/ti-lfa.md`) |
 | `show.segment_routing` | | `enabled`; the router ID, SRGB, SRLB and Adj-SIDs; per level each system's SRGB and algorithms, with its router ID, SRLB and Node-SID (`sid`, `prefix`, and `label`, the label this router takes it in) when it advertises them, the problems met, the findings by name (`docs/protocol-testing.md`), and the receive policy |
-| `show.srv6` | | `enabled`; the locators (name, prefix, algorithm, structure), the `interface` and `decap` setting, the receive policy, this router's SIDs (End and End.DT6 per locator, an End.X per adjacency Up with its interface and neighbour, and with forwarding each one's `kernel` state, `installed`, `refused` or `none`); `kernel`, whether isisd installs its SIDs as seg6local routes: `on`, `off` without forwarding, or `refused` with `kernel_reason` when the SRv6 interface is missing or down; the `msds` sent in TLV 242's Node MSD; per level each system's SRv6 Capabilities, algorithms, locators with their End SIDs, End.X SIDs, `ignored` when a strict policy refused them, and the findings by name (`docs/protocol-testing.md`) |
+| `show.srv6` | | `enabled`; the locators (name, prefix, algorithm, structure), the `interface` and `decap` setting, the receive policy, this router's SIDs (End and End.DT6 per locator, an End.X per adjacency Up with its interface and neighbour, and with forwarding each one's `kernel` state: `installed`; `refused`, by the kernel or for want of the neighbour's IPv6 address, which the log says; or `none`); `kernel`, whether isisd installs its SIDs as seg6local routes: `on`, `off` without forwarding, or `refused` with `kernel_reason` when the SRv6 interface is missing or down; the `msds` sent in TLV 242's Node MSD; per level each system's SRv6 Capabilities, algorithms, locators with their End SIDs, End.X SIDs, `ignored` when a strict policy refused them, and the findings by name (`docs/protocol-testing.md`) |
 | `show.hostnames` | | system ID to hostname, from TLV 137 |
 | `show.log` | `count` | the last events |
 | `show.configuration` | | the configuration, keys masked |

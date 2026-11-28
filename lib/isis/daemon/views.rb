@@ -90,7 +90,8 @@ module ISIS
         @router.levels.select { level.nil? || _1 == Integer(level) }.flat_map do |l|
           labels = @router.decisions[l].labels
           backups = @router.decisions[l].backups
-          names = backups ? hostnames : {}
+          srv6_backups = @router.decisions[l].srv6_backups
+          names = backups || srv6_backups ? hostnames : {}
           @router.decisions[l].routes.values.map do |r|
             row = { level: l, prefix: r.prefix.to_s, metric: r.metric, external: r.external ? true : false,
                     up_down: r.up_down ? true : false,
@@ -103,7 +104,7 @@ module ISIS
             # A route to an SRv6 locator (RFC 9352 section 5), and its
             # algorithm, 0 here.
             row.merge!(locator: true, algorithm: r.locator.algorithm) if r.locator
-            backup = backups&.routes&.[](r.prefix)
+            backup = backups&.routes&.[](r.prefix) || srv6_backups&.routes&.[](r.prefix)
             row.merge!(backup_fields(backup, r.family, names)) if backup
             row
           end
@@ -149,14 +150,15 @@ module ISIS
         { enabled: true, interfaces: names,
           levels: @router.levels.to_h do |l|
             d = @router.decisions[l]
-            all = [d.backups, *d.flex_backups.values].compact
+            all = [d.backups, d.srv6_backups, *d.flex_backups.values].compact
             [l, { trees: all.sum(&:trees), milliseconds: (all.sum(&:seconds) * 1000).round(1),
                   protecting: all.flat_map do |b|
                     b.summaries.map do |s|
                       id = SystemId.from_bytes(s.neighbor).to_s
                       { interface: interface_of(s.interface), neighbor: hosts.fetch(id, id), mode: s.mode.to_s,
                         protected: s.protected, ecmp: s.ecmp, fallback: s.fallback,
-                        unprotected: s.unprotected.transform_keys(&:to_s), algorithm: b.algorithm }
+                        unprotected: s.unprotected.transform_keys(&:to_s), algorithm: b.algorithm,
+                        data_plane: b.data_plane.to_s }
                     end
                   end }]
           end }
@@ -519,7 +521,8 @@ module ISIS
           a = backup.adjacency
           rep = backup.repair
           name = ->(node) { node_name(node, names) }
-          b = { address: a.next_hop(family), interface: interface_of(a.circuit), labels: backup.labels,
+          push = backup.sids ? { sids: backup.sids, mode: Spf::Srv6Backups.mode } : { labels: backup.labels }
+          b = { address: a.next_hop(family), interface: interface_of(a.circuit), **push,
                 case: rep.case.to_s, protects: backup.protects.to_s,
                 path: rep.path.map(&name), p: name.(rep.p), q: name.(rep.q) }
           { backup: backup.fallback ? b.merge(fallback: true) : b }

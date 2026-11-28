@@ -11,10 +11,12 @@ origination, is built (#153, 2026-11-28): FRR 10.7.1 lists isisd as an SRv6
 node and decodes its SIDs ("Step 2's gate", below). Step 3, reading
 and the calculation, is built (#154, 2026-11-28): each side routes to the
 other's locator, and isisd reads FRR's SIDs ("Step 3's gate"). Step 4,
-forwarding, is built (2026-11-28): isisd's End, End.X and End.DT6 SIDs
+forwarding, is built (#155, 2026-11-28): isisd's End, End.X and End.DT6 SIDs
 are seg6local routes, its MSDs measured and sent, and traffic with a
-SID list crosses FRR and isisd both ways ("Step 4's gate"). Steps 5 to
-9 are not started.
+SID list crosses FRR and isisd both ways ("Step 4's gate"). Step 5,
+TI-LFA over SRv6, is built (2026-11-28): `Spf::Srv6Backups` and the
+`encap seg6` backups in the kernel, which takes one on carrier loss with
+isisd stopped ("Step 5's gate"). Steps 6 to 9 are not started.
 
 This is P6's IS-IS half in routescope's `docs/protocol-coverage.md`:
 "IS-IS SRv6 locators and SIDs, BGP services over SRv6. The VM's kernel
@@ -707,6 +709,87 @@ What step 4 decided where the design leaves room:
   originator builds its LSP; the events are installed, refused and
   withdrawn.
 
+## Step 5's gate
+
+Measured 2026-11-28 on ospflab, Linux 7.0.0-43-generic, iproute2 6.19.0.
+
+**Q the destination's own node, the two ways out** (decision 2). In
+namespaces `s5m-a`, `-q` and `-h`, deleted after: A the headend, Q with
+2001:db8:9::1/128 on lo and an End.DT6 SID on `sr0`, H a host behind
+Q. Pings from A, 3 each, after a ping warmed each neighbour:
+
+| Q's decap | to Q's own address | to H, behind Q |
+| --- | --- | --- |
+| `End.DT6 table 254` | 0 | 3 |
+| `End.DT6 table 255` (local) | 3 | 0 |
+| `End.DT6 table 254`, and `local 2001:db8:9::1 dev lo table main` | 3 | 3 |
+| H.Encaps to Q's address itself, SRH Segments Left 0, `seg6_enabled` 0 or 1 | 0 | |
+
+Without the local route in main, 0 of 3 twice; with it, 3 of 3 twice.
+The kernel has the address in its local table and, for a /128 on lo, a
+unicast route in main (`proto kernel metric 256`); End.DT6's lookup in
+main finds neither as local. So isisd puts each of its global IPv6
+addresses inside its `ipv6_prefixes` in its main table as a local route,
+at its priority, with `decap` on (`Forwarding::Srv6Table`, `local`).
+`ip -6 route show table main` does not list it; `table all` does:
+`local 2001:db8:ff::3 dev lo proto isis metric 21 pref medium`.
+
+**The kernel routes an SRv6 backup by its first SID.** In namespaces
+`s5g-a`, `-b` and `-c`, A with links to B and C and its route to the
+first SID's locator through B: a route `encap seg6 mode encap.red segs
+2 [ fc00:0:9::1 fc00:0:9::2 ] via fc00:ac::2 dev ac` sent the ping to B,
+captured there, and nothing to C. The route's gateway and device are not
+used. So `Spf::Srv6Backups` checks this system's own route to the first
+SID: where it crosses the failure, the list starts with the first hop's
+End SID, when the route to that avoids it, or the destination is
+unprotected, `first_sid_through_failure`. The backup is installed with
+the first hop's interface and no gateway, as iproute2 takes it.
+
+**The gate**, `test/interop/kernel_srv6_test.rb`: the topology
+`ti_lfa_p_and_q_adjacent` in network namespaces (`TopologyLab`, `srv6:
+true`), isisd on all five with SRv6 and no SR-MPLS, each installing its
+routes and SIDs, and a host H behind S. S protects its link to F. Its
+repair to D's loopback is case 5.3, P = B and Q = D, the destination's
+own node: B's End.X SID to D, B's End SID left out before it, then D's
+End.DT6. S's kernel:
+
+```
+2001:db8:ff::3 via fe80::... dev toF proto isis metric 21 pref medium
+2001:db8:ff::3  encap seg6 mode encap.red segs 2 [ fc00:0:5:2:: fc00:0:3:1:: ] dev toA proto isis metric 121 pref medium
+```
+
+H pings D every 5 ms, 1000 of them; S's isisd is stopped (SIGSTOP), and
+1 s in, F's end of the link goes down, so S's end loses carrier. D
+counts the echo requests it gets (`Icmp6InEchos`), so the loss is the
+protected direction's. Ten runs: 0, 0, 0, 0, 64, 0, 1, 1, 0 and 99 lost,
+so 0 to 0.5 s; each ended with `ip route get` taking the backup:
+
+```
+2001:db8:ff::3 from ::  encap seg6 mode encap.red segs 2 [ fc00:0:5:2:: fc00:0:3:1:: ] dev toA proto isis src 2001:db8:ff::1 metric 121 pref medium
+```
+
+The test waits first until every isisd has its SIDs in its kernel and
+100 of 100 pings reach D. Without that wait, two runs of five lost over
+900 packets with the network still converging, before anything failed.
+And the lab waits for every interface's link-local address before it
+starts isisd: one started sooner sent hellos with no TLV 232, so its
+neighbours had no IPv6 next hop through it, which in four runs of five
+left S's End.X SID to F out of the kernel.
+
+What step 5 decided where the design leaves room:
+
+- **A node's End SID before another of its SIDs is left out**, P's
+  before P's End.X and Q's before Q's End.DT6 (section 7.2). So case
+  5.2 is Q's End.DT6 alone.
+- **The depth** is the kernel's H.Encaps MSD, 127, not SR-MPLS's 30.
+- **IPv4 routes** keep their MPLS backups with `segment_routing`; IPv6
+  routes take SRv6's when `srv6` is set, so `ti_lfa` is taken with
+  either. `show.ti_lfa` gives each row its `data_plane`.
+- **`show.routes`** gives an SRv6 backup `sids` and `mode` in place of
+  `labels`; the other fields are as for MPLS.
+- **Node protection** runs as for MPLS, the same `ti_lfa: node` and link
+  fallback; the gate measures a link.
+
 ## The design
 
 ### Wire format
@@ -895,7 +978,12 @@ for each IPv6 route behind a protected adjacency:
   a lookup that sees local addresses (an `ip -6 rule`, or `table 255`
   then 254), or ending the list one SID earlier, at the node before Q,
   when that node's own path to Q avoids the failure. Until then such a
-  destination is unprotected, with the reason `decap_local`.
+  destination is unprotected, with the reason `decap_local`. **Step 5
+  measured them and took the first**: a local route for each of Q's own
+  addresses in its main table ("Step 5's gate"). The second rarely
+  applies: Q is the first node after P in Q-space, so when Q is the
+  destination no node between P and it is in Q-space, and its own path
+  may cross the failure. `decap_local` is not used.
 - **A node without an End.DT6 SID**, FRR today, cannot be Q. The route
   is unprotected with the reason `no_decap_sid`, unless another Q is
   found. FRR does not advertise one in IS-IS (measured: End only).
@@ -1292,6 +1380,9 @@ any of them before its step is built.
    TI-LFA step measures the two ways out (a lookup that sees local
    addresses, or ending one SID earlier) and picks one before code.
    Until then such a destination is unprotected, reason `decap_local`.
+   Measured in step 5 and picked: a local route in Q's main table for
+   each of its own addresses, so Q's one End.DT6 delivers to them and
+   forwards the rest ("Step 5's gate").
 3. **A decap SID per node**, End.DT6 in the End SID sub-TLV, as the
    design has it, not the inline SRH. An FRR node cannot be Q
    (`no_decap_sid`).
