@@ -64,6 +64,16 @@ module ISIS
       NLA_F_NESTED = 0x8000
       LWTUNNEL_ENCAP_MPLS = 1
       MPLS_IPTUNNEL_DST = 1
+      # SRv6 endpoints, from linux/lwtunnel.h and seg6_local.h
+      # (docs/design/srv6.md, "Measured in the kernel").
+      LWTUNNEL_ENCAP_SEG6_LOCAL = 7
+      SEG6_LOCAL_ACTION = 1
+      SEG6_LOCAL_TABLE = 3
+      SEG6_LOCAL_NH6 = 5
+      SEG6_LOCAL_OIF = 7
+      # The kernel's action numbers, which are not RFC 8986's codepoints:
+      # End.X is 2 here and 5 in the registry, End.DT6 7 and 18.
+      SEG6_LOCAL_ACTIONS = { "End" => 1, "End.X" => 2, "End.DT6" => 7 }.freeze
       AF_MPLS = 28
       # RFC 3032 section 2.1: "A value of 3 represents the Implicit NULL
       # Label", a label never sent: the stack is popped instead.
@@ -107,6 +117,7 @@ module ISIS
       def apply(operation)
         return apply_label(operation) if operation.is_a?(LabelOperation)
         return apply_backup(operation) if operation.is_a?(BackupOperation)
+        return apply_sid(operation) if operation.is_a?(SidOperation)
 
         route = operation.route
         message =
@@ -145,6 +156,31 @@ module ISIS
             new_message(operation.family, operation.prefix, [hop], priority: backup_priority)
           end
         @log.debug("netlink #{operation}, priority #{backup_priority}")
+        request(message, operation.to_s)
+      end
+
+      # One of this system's SRv6 SIDs in or out (Spf::Srv6's own SIDs): a
+      # seg6local /128 at this adapter's priority. End and End.DT6 sit on
+      # the SRv6 dummy, +operation.device+; an End.X on its adjacency's
+      # interface, to the neighbour's IPv6 address, its link-local one.
+      def apply_sid(operation)
+        own = operation.sid
+        prefix = "#{own.sid}/128"
+        message =
+          if operation.kind == :withdraw
+            delete_message(:ipv6, prefix)
+          elsif own.kind == :end_x
+            nh6 = own.adjacency.address6
+            unless nh6
+              @log.warn("#{operation} not installed: the neighbour has no IPv6 address")
+              return false
+            end
+            oif = ifindex(@interfaces.fetch(own.adjacency.circuit, own.adjacency.circuit))
+            seg6local_message(own.sid, own.behavior, oif, nh6: nh6)
+          else
+            seg6local_message(own.sid, own.behavior, ifindex(operation.device))
+          end
+        @log.debug("netlink #{operation}, priority #{@priority}")
         request(message, operation.to_s)
       end
 
@@ -221,6 +257,27 @@ module ISIS
         end
         header(RTM_NEWROUTE, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE,
                rtmsg(family, len, RT_SCOPE_UNIVERSE, RTN_UNICAST) + attrs)
+      end
+
+      # RTM_NEWROUTE for an SRv6 SID, +sid+/128 with RTA_ENCAP_TYPE
+      # LWTUNNEL_ENCAP_SEG6_LOCAL and a nested RTA_ENCAP: SEG6_LOCAL_ACTION
+      # the kernel's number for +behavior+; for End.X, SEG6_LOCAL_NH6 +nh6+
+      # and SEG6_LOCAL_OIF; for End.DT6, SEG6_LOCAL_TABLE main. Then
+      # RTA_OIF +ifindex+. The layout is iproute2 6.19's for `ip -6 route
+      # add SID/128 encap seg6local action End dev sr0 proto 187 metric
+      # 21`, and for End.X with `nh6 NH oif IF dev IF`, and End.DT6 with
+      # `table 254`, captured with strace in a network namespace on Linux
+      # 7.0 (2026-11-28), with RTA_TABLE first as every message here has it.
+      def seg6local_message(sid, behavior, ifindex, nh6: nil, priority: @priority)
+        action = SEG6_LOCAL_ACTIONS.fetch(behavior) { raise ArgumentError, "no seg6local action for #{behavior}" }
+        local = attr(SEG6_LOCAL_ACTION, [action].pack("L"))
+        local += attr(SEG6_LOCAL_TABLE, [RT_TABLE_MAIN].pack("L")) if behavior == "End.DT6"
+        local += attr(SEG6_LOCAL_NH6, IPAddr.new(nh6).hton) + attr(SEG6_LOCAL_OIF, [ifindex].pack("l")) if nh6
+        attrs = attr(RTA_TABLE, [@table].pack("L")) + attr(RTA_DST, IPAddr.new(sid).hton) +
+                attr(RTA_ENCAP | NLA_F_NESTED, local) + attr(RTA_ENCAP_TYPE, [LWTUNNEL_ENCAP_SEG6_LOCAL].pack("S")) +
+                attr(RTA_PRIORITY, [priority].pack("L")) + attr(RTA_OIF, [ifindex].pack("l"))
+        header(RTM_NEWROUTE, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE,
+               rtmsg(:ipv6, 128, RT_SCOPE_UNIVERSE, RTN_UNICAST) + attrs)
       end
 
       # RTM_DELROUTE for +prefix+. Scope RT_SCOPE_NOWHERE and type zero

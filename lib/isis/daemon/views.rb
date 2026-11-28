@@ -231,25 +231,36 @@ module ISIS
       # the levels; then per level each system's SRv6 Capabilities,
       # algorithms, locators with their End SIDs, End.X SIDs, whether a
       # :strict policy ignored it, and the findings by name. { enabled:
-      # false } without srv6.
+      # false } without srv6. +kernel+ says whether isisd installs its SIDs:
+      # "on", "off" without forwarding, or "refused" with +kernel_reason+
+      # when the host has no SRv6 dummy; with "on", each SID's +kernel+ is
+      # "installed", "refused" by the kernel, or "none". +msds+ are the
+      # Node MSDs sent in TLV 242.
       def srv6
         local = @router.srv6 or return { enabled: false }
         names = hostnames
         own = @router.levels.flat_map { @router.decisions[_1].srv6_table&.own || [] }
+        fwd = @router.srv6_forwarding
         own = own.uniq { [_1.sid, _1.adjacency&.circuit] }.map do |s|
           row = { sid: s.sid, behavior: s.behavior, kind: s.kind.to_s, locator: s.locator }
           if s.adjacency
             id = SystemId.from_bytes(s.adjacency.neighbor).to_s
             row.merge!(interface: interface_of(s.adjacency.circuit), neighbor: names.fetch(id, id))
           end
+          row[:kernel] = (fwd.state(s.sid) || :none).to_s if fwd
           row
         end
+        kernel = if fwd then { kernel: "on" }
+                 elsif @router.srv6_refusal then { kernel: "refused", kernel_reason: @router.srv6_refusal }
+                 else { kernel: "off" }
+                 end
         { enabled: true,
           locators: local.locators.map do |l|
             { name: l.name, prefix: l.prefix, algorithm: l.algorithm,
               structure: { block: l.block, node: l.node, function: l.function, argument: l.argument } }
           end,
-          interface: local.interface, decap: local.decap, receive_policy: local.receive_policy.to_s, sids: own,
+          interface: local.interface, decap: local.decap, receive_policy: local.receive_policy.to_s, **kernel,
+          msds: Srv6::Local::MSDS.map { |t, v| { type: t, name: SubTlv::Msd::TYPES[t], value: v } }, sids: own,
           levels: @router.levels.to_h do |l|
             table = @router.decisions[l].srv6_table
             nodes = (table&.nodes || {}).map do |node, n|
