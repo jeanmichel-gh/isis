@@ -10,12 +10,20 @@ class SimHost
     @wires = wires
     @macs = macs
     @adapters = {}
+    @link_locals = {}
   end
 
   def link(name)
     { transport: ISIS::Link::SimulatedTransport.new(@wires[name]), snpa: @macs.fetch(name),
-      link_local: ["fe80::#{@macs.fetch(name)[-2..]}"] }
+      link_local: link_local(name) }
   end
+
+  # An interface's IPv6 link-local addresses, as Router::Host#link_local
+  # reads them: fe80:: and the MAC's last octet, unless a test set them in
+  # +link_locals+, as a kernel still doing DAD has none.
+  attr_reader :link_locals
+
+  def link_local(name) = @link_locals.fetch(name) { ["fe80::#{@macs.fetch(name)[-2..]}"] }
 
   def forwarding(level, interfaces:)
     @adapters[level] = SimAdapter.new(interfaces)

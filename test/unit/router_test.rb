@@ -138,6 +138,53 @@ class TestRouter < Minitest::Test
     assert_equal ["fe80::c"], hello.tlvs.to_a.grep(ISIS::Tlv::Ipv6InterfaceAddresses).flat_map { _1.to_hash }
   end
 
+  # isisd read an interface's link-local addresses once, at start, so one
+  # started before the kernel had assigned them (DAD) sent no TLV 232 for
+  # the whole run, and its neighbour had no IPv6 next hop through it (SRv6
+  # step 5, #156). B starts with none; once its host has one, B's next
+  # hello carries it, A runs SPF again, and A's route to B's IPv6 prefix
+  # goes through it, replaced at the adapter.
+  def test_a_link_local_that_appears_after_start_reaches_the_neighbours_next_hop
+    a, b = pair({ ipv6: true, forwarding: true },
+                { ipv6: true, ipv6_prefixes: [{ prefix: "2001:db8::b/128", metric: 1 }] })
+    a_host = @routers.first.last
+    b_host = @routers.last.last
+    b_host.link_locals["ab"] = []
+    b.refresh_link_locals
+    assert_empty b.interfaces.first.circuits[1].ipv6_addresses
+    [a, b].each(&:start)
+    run_for(10)
+    route = -> { a.decisions[1].routes.values.find { |r| r.prefix.to_s == "2001:db8::b/128" } }
+    assert route.(), "A has no route to B's IPv6 prefix"
+    assert_nil route.().adjacencies.first.address6
+    ops = -> { a_host.adapters[1].operations.select { |o| o.route.prefix.to_s == "2001:db8::b/128" } }
+    assert_equal [:install], ops.().map(&:kind)
+
+    b_host.link_locals["ab"] = ["fe80::b"]
+    run_for(ISIS::Router::LINK_LOCAL_INTERVAL + 2)
+    assert_equal ["fe80::b"], b.interfaces.first.circuits[1].ipv6_addresses
+    assert_equal "fe80::b", route.().adjacencies.first.address6.to_s
+    assert_equal %i[install replace], ops.().map(&:kind)
+    assert_equal "fe80::b", ops.().last.route.adjacencies.first.address6.to_s
+  end
+
+  # The same on a LAN: both LAN circuits of B take the address.
+  def test_a_link_local_that_appears_after_start_reaches_a_lan_neighbour
+    lan = ->(ip) { { interfaces: [{ name: "ab", network: "broadcast", ip_addresses: [ip], hello_interval: 1 }] } }
+    a, b = pair(lan.("10.0.12.1").merge(ipv6: true),
+                lan.("10.0.12.2").merge(ipv6: true, ipv6_prefixes: [{ prefix: "2001:db8::b/128", metric: 1 }]))
+    b_host = @routers.last.last
+    b_host.link_locals["ab"] = []
+    b.refresh_link_locals
+    [a, b].each(&:start)
+    run_for(10)
+    route = -> { a.decisions[1].routes.values.find { |r| r.prefix.to_s == "2001:db8::b/128" } }
+    assert_nil route.().adjacencies.first.address6
+    b_host.link_locals["ab"] = ["fe80::b"]
+    run_for(ISIS::Router::LINK_LOCAL_INTERVAL + 2)
+    assert_equal "fe80::b", route.().adjacencies.first.address6.to_s
+  end
+
   def test_leak_policy_changes
     r = router({ system_id: "0000.0000.000c", level: "1-2", leak: ["10.0.0.0/8"], interfaces: [] }, {})
     refute_same ISIS::Spf::Leak::NONE, r.leak.policy

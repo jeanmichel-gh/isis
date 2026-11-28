@@ -1850,6 +1850,17 @@ oversized CSNP made isis4r-sim exit with `Errno::EMSGSIZE` on a 1500 octet
 link; measured against FRR 10.5.1 with 326 LSPs
 (`test/interop/frr_sim_test.rb`).
 
+**Done in the core, 2026-11-28:** link-local addresses that come after
+start. isisd read each interface's IPv6 link-locals once, at start, so
+one started before DAD had assigned them sent no TLV 232 for the whole
+run, and its neighbours had no IPv6 next hop through it (found in SRv6
+step 5, #156). `Router#refresh_link_locals` now reads them from the host
+again every `Router::LINK_LOCAL_INTERVAL` (2 s) on the scheduler, logs a
+change at info and gives it to the circuits, whose next hello carries
+it. A neighbour's route is then replaced, since its adjacencies carry
+the address. A route the adapter refused for any other reason is still
+not retried until it changes (`Spf::Decision#install`).
+
 **Left around it:**
 
 * The bgp-ls-export gate on the VM, the 16 grid nodes, is not verified.
