@@ -19,8 +19,11 @@ class TestRouterSrv6 < Minitest::Test
     @routers = []
   end
 
-  def router(config, macs)
-    r = ISIS::Router.new(config, clock: @clock, scheduler: @scheduler, log: @log, host: SimHost.new(@wires, macs))
+  def router(config, macs, srv6_refusal: nil)
+    host = SimHost.new(@wires, macs)
+    host.srv6_refusal = srv6_refusal
+    @hosts = (@hosts || []) << host
+    r = ISIS::Router.new(config, clock: @clock, scheduler: @scheduler, log: @log, host: host)
     @routers << r
     r
   end
@@ -59,9 +62,13 @@ class TestRouterSrv6 < Minitest::Test
     lsp = held(a, b)
     cap = grep(lsp, ISIS::Tlv::RouterCapability).first
     assert_equal "10.255.0.1", cap.router_id.to_s
-    assert_equal [ISIS::SubTlv::Srv6Capabilities, ISIS::SubTlv::SrAlgorithm], cap.subtlvs.map(&:class)
+    assert_equal [ISIS::SubTlv::Srv6Capabilities, ISIS::SubTlv::NodeMsd, ISIS::SubTlv::SrAlgorithm], cap.subtlvs.map(&:class)
     assert_equal [0], cap.subtlvs.to_a.last.algorithms
     refute cap.subtlvs.first.o?
+    # The kernel's MSDs, as measured (Srv6::Local::MSDS): Max SL 126, Max
+    # H.Encaps 127, Max End D 127; no Max End Pop. Type and value pairs:
+    # 29 7e, 2c 7f, 2d 7f, behind 17 06 (RFC 8491 section 2).
+    assert_equal "1706297e2c7f2d7f", cap.subtlvs.to_a[1].to_shex
 
     loc = grep(lsp, ISIS::Tlv::Srv6Locator).first.entries.first
     assert_equal ["fc00:0:1::/48", 0, 0, []], [loc.locator, loc.metric, loc.algorithm, loc.flag_letters]
@@ -98,7 +105,7 @@ class TestRouterSrv6 < Minitest::Test
     cap = grep(lsp, ISIS::Tlv::RouterCapability)
     assert_equal 1, cap.size
     assert_equal [ISIS::SubTlv::SrCapabilities, ISIS::SubTlv::SrAlgorithm, ISIS::SubTlv::SrLocalBlock,
-                  ISIS::SubTlv::Srv6Capabilities], cap.first.subtlvs.map(&:class)
+                  ISIS::SubTlv::Srv6Capabilities, ISIS::SubTlv::NodeMsd], cap.first.subtlvs.map(&:class)
     subs = grep(lsp, ISIS::Tlv::ExtendedIsReachability).first.entries.first.subtlvs.map(&:class)
     assert_equal [ISIS::SubTlv::AdjSid, ISIS::SubTlv::AdjSid, ISIS::SubTlv::Srv6EndXSid], subs
   end
@@ -190,6 +197,49 @@ class TestRouterSrv6 < Minitest::Test
                  node[:end_sids]
     assert_equal [{ sid: "fc00:0:2:2::", behavior: "End.X", structure: STRUCTURE, algorithm: 0, weight: 0, flags: [] }],
                  node[:neighbors].first[:end_x_sids]
+  end
+
+  # Step 4: with forwarding, this system's SIDs go to the adapter as
+  # seg6local operations, End and End.DT6 on the dummy and the End.X on
+  # its adjacency to the neighbour's link-local address, and show.srv6
+  # says each is installed. When the adjacency goes, its End.X goes.
+  def test_sids_installed
+    a, b = pair({ forwarding: true })
+    host = @hosts.first
+    assert_equal "sr0", host.srv6_device
+    ops = host.adapters[1].operations.grep(ISIS::Forwarding::SidOperation)
+    assert_equal [[:install, "fc00:0:1::", "End", "sr0", nil], [:install, "fc00:0:1:1::", "End.DT6", "sr0", nil],
+                  [:install, "fc00:0:1:2::", "End.X", "sr0", "fe80::b"]],
+                 ops.map { [_1.kind, _1.sid.sid, _1.sid.behavior, _1.device, _1.sid.adjacency&.address6] }
+    s = ISIS::Daemon::Views.new(a).srv6
+    assert_equal "on", s[:kernel]
+    assert_equal %w[installed] * 3, s[:sids].map { _1[:kernel] }
+    assert_equal [{ type: 41, name: "SRH Max SL", value: 126 }, { type: 44, name: "SRH Max H.encaps", value: 127 },
+                  { type: 45, name: "SRH Max End D", value: 127 }], s[:msds]
+    # The locator route to b goes in as an IPv6 route like any other.
+    assert(host.adapters[1].operations.grep(ISIS::Forwarding::Operation).any? { _1.route.prefix == "fc00:0:2::/48" })
+
+    @routers.delete(b)
+    b.stop
+    host.adapters[1].operations.clear
+    run_for(6)
+    assert_equal [[:withdraw, "fc00:0:1:2::"]],
+                 host.adapters[1].operations.grep(ISIS::Forwarding::SidOperation).map { [_1.kind, _1.sid.sid] }
+  end
+
+  # Without the dummy, isisd says why and installs no SID; the locator
+  # and SIDs are still advertised.
+  def test_no_dummy
+    a = router(conf(1, p2p(1), forwarding: true), { "ab" => "00:00:00:00:00:0a" }, srv6_refusal: "sr0 is missing")
+    router(conf(2, p2p(2)), { "ab" => "00:00:00:00:00:0b" })
+    @routers.each(&:start)
+    run_for(15)
+    assert_nil a.srv6_forwarding
+    assert_empty @hosts.first.adapters[1].operations.grep(ISIS::Forwarding::SidOperation)
+    s = ISIS::Daemon::Views.new(a).srv6
+    assert_equal ["refused", "sr0 is missing"], s.values_at(:kernel, :kernel_reason)
+    refute s[:sids].first.key?(:kernel)
+    assert(@log.events.any? { _1.kind == :srv6 && _1.level == :error && _1.message.include?("sr0 is missing") })
   end
 
   def test_the_views_without_srv6

@@ -71,6 +71,24 @@ module ISIS
         "the MPLS settings cannot be written: #{e.message}"
       end
 
+      # Make the host take this system's SRv6 SIDs: the dummy +device+ the
+      # End and End.DT6 SIDs sit on must exist and be up, since a seg6local
+      # SID on lo is never hit (docs/design/srv6.md, "Measured in the
+      # kernel"). isisd does not make it; the lab does, as FRR's labs do
+      # (the design's decision 4). seg6_enabled is not needed (measured).
+      # Returns nil when it can, else why not.
+      def srv6(device)
+        dir = File.join(@sysfs, device)
+        return "the SRv6 interface #{device} does not exist; make it with `ip link add #{device} type dummy`" unless File.directory?(dir)
+
+        flags = Integer(File.read(File.join(dir, "flags")).strip)
+        return "the SRv6 interface #{device} is down" if flags.nobits?(0x1) # IFF_UP
+
+        nil
+      rescue SystemCallError, ArgumentError => e
+        "the SRv6 interface #{device} cannot be read: #{e.message}"
+      end
+
       # What an interface with bfd: true asks bfdd4r through. bfd4r is
       # required here, so a router without BFD never loads it.
       def bfd_client

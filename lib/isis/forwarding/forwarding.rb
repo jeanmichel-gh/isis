@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "ipaddr"
+
 module ISIS
   # The boundary between the protocol core and a forwarding table. The core
   # computes routes and hands an adapter route operations; it never touches
@@ -29,6 +31,18 @@ module ISIS
       def to_s
         hops = entry.hops.map { |a, out| "#{out == 3 ? 'pop' : out} via #{a.circuit}" }.join(", ")
         "#{kind} label #{entry.label} #{entry.op}#{hops.empty? ? '' : " #{hops}"}"
+      end
+    end
+
+    # One of this system's SRv6 SIDs in or out: +kind+ :install or
+    # :withdraw, +sid+ the Spf::Srv6::Own, and +device+ the SRv6 dummy its
+    # End and End.DT6 SIDs sit on (docs/design/srv6.md, "Forwarding").
+    SidOperation = Struct.new(:kind, :sid, :device, keyword_init: true) do
+      def to_s
+        return "withdraw SID #{sid.sid} #{sid.behavior}" if kind == :withdraw
+
+        where = sid.adjacency ? "via #{sid.adjacency.address6 || 'no address'} on #{sid.adjacency.circuit}" : "on #{device}"
+        "#{kind} SID #{sid.sid} #{sid.behavior} #{where}"
       end
     end
 
@@ -119,6 +133,79 @@ module ISIS
 
           @installed[label] = want[label] if @adapter.apply(LabelOperation.new(kind: :install, entry: want[label]))
         end
+      end
+    end
+
+    # This system's SRv6 SIDs, of every level, installed through one
+    # adapter as seg6local routes (docs/design/srv6.md, "Forwarding"). One
+    # Srv6::Local serves both levels, so an End or End.DT6 SID is in both
+    # levels' tables, and an End.X SID in each level its adjacency serves:
+    # where both have a SID, Level 1's goes in, as LabelTable has it. The
+    # whole set is compared each time and only what changed is sent. A SID
+    # the kernel refused is tried again on the next run.
+    #
+    # Logged, as events of kind :srv6: a SID installed or withdrawn at
+    # info, and one refused at warn, once, when it is first refused.
+    class Srv6Table
+      attr_reader :installed, :refused, :device
+
+      def initialize(adapter:, log:, device:)
+        @adapter = adapter
+        @log = log
+        @device = device
+        @tables = {}
+        @installed = {}
+        @refused = {}
+      end
+
+      # What a SID is in the kernel: :installed, :refused, or nil.
+      def state(sid)
+        return :installed if @installed.key?(sid)
+
+        @refused.key?(sid) ? :refused : nil
+      end
+
+      # +own+ is the level's Spf::Srv6#own, or nil for none.
+      def update(level, own)
+        @tables[level] = (own || []).to_h { [_1.sid, _1] }
+        want = {}
+        @tables.keys.sort.reverse_each { |l| want.merge!(@tables[l]) }
+        (@installed.keys - want.keys).sort_by { by_address(_1) }.each { withdraw(@installed.delete(_1)) }
+        @refused.select! { |sid, _| want.key?(sid) }
+        want.keys.sort_by { by_address(_1) }.each do |sid|
+          next if @installed[sid] && same?(@installed[sid], want[sid])
+
+          install(want[sid])
+        end
+      end
+
+      private
+
+      def by_address(sid) = IPAddr.new(sid).to_i
+
+      # The same seg6local route: behaviour, interface and next hop.
+      def same?(a, b)
+        key = ->(o) { [o.behavior, o.adjacency&.circuit, o.adjacency&.address6] }
+        key.(a) == key.(b)
+      end
+
+      def install(own)
+        op = SidOperation.new(kind: :install, sid: own, device: @device)
+        if @adapter.apply(op)
+          @installed[own.sid] = own
+          @refused.delete(own.sid)
+          @log.info("SRv6 #{op}", kind: :srv6, sid: own.sid, behavior: own.behavior, change: :installed)
+        elsif !@refused.key?(own.sid)
+          @refused[own.sid] = own
+          @log.warn("SRv6 SID #{own.sid} #{own.behavior} refused by the kernel",
+                    kind: :srv6, sid: own.sid, behavior: own.behavior, change: :refused)
+        end
+      end
+
+      def withdraw(own)
+        op = SidOperation.new(kind: :withdraw, sid: own, device: @device)
+        @adapter.apply(op)
+        @log.info("SRv6 #{op}", kind: :srv6, sid: own.sid, behavior: own.behavior, change: :withdrawn)
       end
     end
 

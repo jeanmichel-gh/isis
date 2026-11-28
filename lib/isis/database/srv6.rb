@@ -201,9 +201,23 @@ module ISIS
         Locator.new(name: name, prefix: "#{a}/#{a.prefix}", algorithm: algorithm, **bits)
       end
 
-      # The SRv6 Capabilities sub-TLV, O clear: isisd does not process the
-      # O-bit (RFC 9259; out of scope).
-      def capability_subtlv = SubTlv::Srv6Capabilities.new
+      # The SRv6 MSDs isisd sends in TLV 242's Node MSD sub-TLV (RFC 9352
+      # section 4, RFC 8491 section 2), the kernel's, measured through
+      # netlink and traffic in network namespaces on Linux 7.0, 2026-11-28
+      # (docs/design/srv6.md, "The MSDs, measured"): an H.Encaps route took
+      # 127 SIDs and refused 128, the most an SRH's one octet Hdr Ext Len
+      # can hold; an End SID processed Segments Left 126, the most a
+      # 127 SID SRH has; an End.DT6 SID decapsulated with 127 SIDs in the
+      # SRH. Max End Pop (42) is not sent: isisd instantiates no PSP or USP
+      # flavor, and section 4.2 reads no value as "cannot apply PSP or USP".
+      MSDS = { 41 => 126, 44 => 127, 45 => 127 }.freeze
+
+      # TLV 242's SRv6 sub-TLVs: SRv6 Capabilities, O clear, since isisd
+      # does not process the O-bit (RFC 9259; out of scope); then the Node
+      # MSD with the SRv6 MSDs.
+      def capability_subtlvs
+        [SubTlv::Srv6Capabilities.new, SubTlv::NodeMsd.new(MSDS.map { |t, v| { type: t, value: v } })]
+      end
 
       # The locator that End.X SIDs of algorithm 0 come from: the first of
       # algorithm 0.
