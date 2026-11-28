@@ -67,7 +67,7 @@ class FrrLab
       "Unload the profile until reboot with: sudo apparmor_parser -R /etc/apparmor.d/isisd"
   end
 
-  attr_reader :name, :dir
+  attr_reader :name, :dir, :isis_ns, :frr_ns, :host_ns
 
   def initialize(name)
     @name = name
@@ -127,7 +127,7 @@ class FrrLab
   def start(hello_interval: 1, hello_multiplier: 3, isis4r: {}, frr_interface: [], frr_router: [],
             network: :point_to_point, level: 1, frr_loopback: nil, frr_is_type: nil, frr2: nil,
             ipv6: false, frr_loopback6: nil, host: false, frr_connected: nil, daemon: false, sim: nil,
-            frr_lsp_gen_interval: 1, frr_global: [], frr_zebra: [])
+            frr_lsp_gen_interval: 1, frr_global: [], frr_zebra: [], srv6_dummy: false)
     cleanup
     @frr_global = frr_global
     @frr_zebra = frr_zebra
@@ -161,6 +161,15 @@ class FrrLab
       raise "no link-local address on veth0" unless wait_for(5) { link_local(@isis_ns) && link_local(@frr_ns) }
     end
     link_host(ipv6) if host
+    # The dummy each side's SRv6 End and End.DT6 SIDs sit on, sr0, the
+    # name FRR and isisd look for by default: the lab makes it, as FRR's
+    # labs do (docs/design/srv6.md, decision 4).
+    if srv6_dummy
+      [@isis_ns, @frr_ns].each do |ns|
+        sh "ip -n #{ns} link add sr0 type dummy"
+        sh "ip -n #{ns} link set sr0 up"
+      end
+    end
     @network = network
     @level = level
     @frr_loopback = frr_loopback
@@ -219,6 +228,11 @@ class FrrLab
   end
 
   def isis4r_link_local = link_local(@isis_ns)
+
+  # The output of +cmd+ run in namespace +ns+, as `ip netns exec` gives it.
+  def ns_exec(ns, cmd)
+    IO.popen(["ip", "netns", "exec", ns, "sh", "-c", cmd], err: %i[child out], &:read)
+  end
   def frr_link_local = link_local(@frr_ns)
 
   # Takes isis4r's link to the second FRR down, on isis4r's side.

@@ -9,9 +9,12 @@ answer, the default taken at approval. Step 1, the codec, is built (#152,
 whose findings wait for step 3. Step 2, configuration and
 origination, is built (#153, 2026-11-28): FRR 10.7.1 lists isisd as an SRv6
 node and decodes its SIDs ("Step 2's gate", below). Step 3, reading
-and the calculation, is built (2026-11-28): each side routes to the
-other's locator, and isisd reads FRR's SIDs ("Step 3's gate"). Steps 4
-to 9 are not started.
+and the calculation, is built (#154, 2026-11-28): each side routes to the
+other's locator, and isisd reads FRR's SIDs ("Step 3's gate"). Step 4,
+forwarding, is built (2026-11-28): isisd's End, End.X and End.DT6 SIDs
+are seg6local routes, its MSDs measured and sent, and traffic with a
+SID list crosses FRR and isisd both ways ("Step 4's gate"). Steps 5 to
+9 are not started.
 
 This is P6's IS-IS half in routescope's `docs/protocol-coverage.md`:
 "IS-IS SRv6 locators and SIDs, BGP services over SRv6. The VM's kernel
@@ -402,11 +405,44 @@ So an SRv6 backup is switched by the kernel on carrier loss, as
 isisd's IP backups are today. A label route has no metric and cannot
 be (`docs/ti-lfa.md`, "In the kernel").
 
-**Not measured**: the deepest SRH the kernel processes or pushes.
-iproute2 6.19 took 32 segments and refused 64 on its own buffer
-("rta_addattr_l: Error! max allowed bound 1024 exceeded"), so `ip`
-cannot measure it. The forwarding step measures it through isisd's own
-netlink, before isisd advertises an MSD.
+**The deepest SRH**, which `ip` cannot measure: iproute2 6.19 took 32
+segments and refused 64 on its own buffer ("rta_addattr_l: Error! max
+allowed bound 1024 exceeded"). Step 4 measured it; see "The MSDs,
+measured".
+
+### The MSDs, measured
+
+ospflab, Linux 7.0.0-43-generic, 2026-11-28, in network namespaces
+`s4m-a` to `-d` in a line, deleted after, every veth at MTU 9000. A's
+route to D's address went in through netlink packed by hand (a script,
+not committed): `LWTUNNEL_ENCAP_SEG6`, mode encap, an SRH of N SIDs.
+B and C had End SIDs on `sr0`, C an `End.DT6 table 254`, each with
+`count`, and pings from A to D:
+
+| N | netlink | pings | what limited it |
+| --- | --- | --- | --- |
+| 2 to 127 | taken | 3 of 3, with A's hop limit 255 | |
+| 128 | `EINVAL` | | Hdr Ext Len is one octet of 8 octet units, so 2040 octets, 127 SIDs, is the most an SRH holds |
+| 100, 127 | taken | 0 of 3 at hop limit 64 | the hop limit: each End decrements it, and C counted the errors |
+| 9 of B's End in a row | taken | 0 of 3 | the kernel's nesting, 8 SIDs of one node in a row: each End of the same node is handled inside the last |
+
+With 127 SIDs, alternating B's and C's End and ending in C's End.DT6,
+the packet on the wire from A had `RT6 (len=254, type=4, segleft=126,
+last-entry=126 ...)`; B and C counted every packet with no error, and C
+decapsulated it with 127 SIDs in the SRH. So isisd sends, in TLV 242's
+Node MSD (`Srv6::Local::MSDS`):
+
+| Type | Value | Why |
+| --- | --- | --- |
+| 41, Max SL | 126 | an End processed Segments Left 126, the most a 127 SID SRH has |
+| 42, Max End Pop | not sent | isisd instantiates no PSP or USP; section 4.2 reads none as "cannot apply" |
+| 44, Max H.Encaps | 127 | the kernel pushed 127 and refused 128 |
+| 45, Max End D | 127 | End.DT6 decapsulated with 127 SIDs in the SRH |
+
+These are the kernel's limits, not a link's: at MTU 1500 an SRH of 127
+SIDs does not fit, and RFC 8491's MSD is a node's capability, which a
+headend weighs against the path MTU. FRR 10.7.1 and 10.5.1 send 3, 3,
+2 and 5, its defaults.
 
 ## Measured on FRR 10.7.1
 
@@ -544,7 +580,7 @@ Routing entry for fc00:0:1::/48
   Known via "isis", distance 115, metric 10, best
 ```
 
-The MSDs show 0 since isisd sends none (decision 5). FRR shows no Prefix
+The MSDs show 0 since isisd sent none then (decision 5; step 4 sends them). FRR shows no Prefix
 Attribute Flags line for the locator, which isisd sends with no flag set.
 `test/interop/frr_srv6_test.rb` checks the same in network namespaces
 against the FRR the harness runs, 10.5.1 on ospflab and the one CI
@@ -601,6 +637,75 @@ it:
   route from TLV 27 alone goes on in TLV 27 alone.
 - **`policy.srv6`** is not built here: step 3's line in "Work" names
   `show.srv6` and `show.topology` only, so it waits for a later step.
+
+## Step 4's gate
+
+Measured 2026-11-28 with `test/interop/frr_srv6_test.rb` in network
+namespaces on ospflab, against FRR 10.5.1: isisd at Level 1 with
+`fc00:0:1::/48`, FRR with `fc00:0:2::/48`, a host behind isisd,
+2001:db8:203::2, FRR's loopback 2001:db8:ff::2, and `sr0` in each
+namespace, which the lab makes (decision 4). isisd's kernel,
+`ip -6 route`, isisd's routes:
+
+```
+2001:db8:ff::2 via fe80::c09:6fff:feac:150a dev veth0 proto isis metric 21 pref medium
+fc00:0:1::  encap seg6local action End dev sr0 proto isis metric 21 pref medium
+fc00:0:1:1::  encap seg6local action End.DT6 table main dev sr0 proto isis metric 21 pref medium
+fc00:0:1:2::  encap seg6local action End.X nh6 fe80::c09:6fff:feac:150a oif veth0 dev veth0 proto isis metric 21 pref medium
+fc00:0:2::/48 via fe80::c09:6fff:feac:150a dev veth0 proto isis metric 21 pref medium
+```
+
+So, for each SID kind: End and End.DT6 (`table main`, 254) are /128s on
+the dummy, the End.X a /128 to the neighbour's link-local address with
+`oif`, all at the level's priority, 21 at Level 1, with no flavor and
+no counters. FRR 10.5.1's, for comparison, are End on `sr0` and End.X
+with `nh6` and no `oif`:
+
+```
+fc00:0:2:: nhid 10  encap seg6local action End dev sr0 proto isis metric 20 pref medium
+fc00:0:2:1:: nhid 12  encap seg6local action End.X nh6 fe80::fc1e:39ff:fece:508e dev veth0 proto isis metric 20 pref medium
+```
+
+FRR shows isisd's MSDs in `show isis segment-routing srv6 node`:
+
+```
+ 0000.0000.0001  SPF        126         0                127               127
+ 0000.0000.0002  SPF        3           3                2                 5
+```
+
+The traffic, each headend an `ip route ... encap seg6 mode encap`
+the test adds, since isisd heads no SR policy until TI-LFA (step 5):
+
+- **FRR to the host**, `segs fc00:0:1::,fc00:0:1:2::,fc00:0:2::,fc00:0:1:1::`:
+  isisd's End, isisd's End.X back to FRR, FRR's End, isisd's End.DT6,
+  which hands the ping to the host. 3 of 3.
+- **The host to FRR**, `segs fc00:0:2::,fc00:0:2:1::,fc00:0:1:1::` in
+  isisd's kernel: FRR's End, FRR's End.X back to isisd, isisd's
+  End.DT6, which sends it on to FRR by the main table. 3 of 3. The
+  encap route is in table 100, for packets in from `host0`, since
+  End.DT6's lookup in the main table would take it again.
+- **A SID nobody gave out**, `segs fc00:0:1:99::,fc00:0:1:1::`: the ping
+  is lost, so the SIDs are what carried the others.
+
+Every list ends in isisd's End.DT6: FRR 10.5.1 gives no decapsulating
+SID without a VPN. The three tests took 24 s.
+
+What step 4 decided where the design leaves room:
+
+- **One SID table for both levels**, `Forwarding::Srv6Table`, through
+  the first level's adapter, as the label table is: one `Srv6::Local`
+  serves both levels, so a SID both have goes in once, Level 1's.
+- **The SIDs sit at the adapter's priority**, so `flush` at start
+  removes an earlier run's with its routes.
+- **A refused SID** is logged once at warn, event kind `srv6`, and tried
+  again on the next run; `show.srv6` says each SID's `kernel` state.
+- **No dummy, no SIDs**: `Router::Host#srv6` checks `sr0` exists and is
+  up; without it isisd logs an error with the `ip link add` line, and
+  `show.srv6` says `kernel: refused` with the reason. The locators,
+  SIDs and routes are still advertised and installed.
+- **No SID allocated event**: a SID's function is given out when the
+  originator builds its LSP; the events are installed, refused and
+  withdrawn.
 
 ## The design
 
@@ -706,7 +811,9 @@ interfaces:
 - **MSDs** are sent only once measured (see the kernel section). Until
   then, none: section 4 says a missing Max SL means 0, which only stops
   a headend that reads it from sending isisd an SRH. The open
-  questions ask whether that wait is acceptable.
+  questions ask whether that wait is acceptable. Since step 4, TLV 242
+  carries a Node MSD with Max SL 126, Max H.Encaps 127 and Max End D
+  127 ("The MSDs, measured").
 - **Leaking.** A locator leaked from Level 2 to Level 1 keeps its
   algorithm and metric rules, sets D, and carries Prefix Attribute
   Flags with R set (9352 7.1's MUST). Leaking follows `leak:` as for
@@ -1190,7 +1297,9 @@ any of them before its step is built.
    (`no_decap_sid`).
 4. **The lab makes the dummy and sets `tunsrc`**, as FRR's labs do.
    isisd checks and logs.
-5. **No MSDs** until the forwarding step has measured them.
+5. **No MSDs** until the forwarding step has measured them. Measured in
+   step 4 and sent since: Max SL 126, Max H.Encaps 127, Max End D 127,
+   no Max End Pop ("The MSDs, measured").
 6. **`behavior_not_allowed`**: under `:rfc`, ignore the SID and report.
 7. **This spec carries the flex-algo exception alone**: a locator of
    algorithm K is routed from K's tree. `flex-algo.md` is approved and

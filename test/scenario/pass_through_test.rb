@@ -85,7 +85,11 @@ class TestPassThroughEquivalence < Minitest::Test
       decision = ISIS::Spf::Decision.new(system_id: IDS[who], database: db, scheduler: @scheduler, log: log,
                                          forwarding: recorder)
       decision.srv6 = srv6
-      l2 = both ? level2(who, n, log, orig, srv6) : nil
+      # The SIDs of both levels through one adapter, as Router has them.
+      sid_recorder = ISIS::Forwarding::Recorder.new
+      sids = ISIS::Forwarding::Srv6Table.new(adapter: sid_recorder, log: log, device: "sr0")
+      decision.srv6_forwarding = sids
+      l2 = both ? level2(who, n, log, orig, srv6, sids) : nil
       decision.summary = l2[:summary] if l2
       circuits = []
       if both
@@ -114,7 +118,7 @@ class TestPassThroughEquivalence < Minitest::Test
           decision.attach(c)
         end
       end
-      @mechanisms.push(log, db, orig, recorder, decision, *circuits)
+      @mechanisms.push(log, db, orig, recorder, decision, sids, sid_recorder, *circuits)
       @mechanisms.push(*l2.values) if l2
       redistribution = nil
       if who == :c
@@ -123,6 +127,7 @@ class TestPassThroughEquivalence < Minitest::Test
         @mechanisms << redistribution
       end
       { log: log, db: db, orig: orig, decision: decision, circuits: circuits, recorder: recorder, l2: l2,
+        sids: sids, sid_recorder: sid_recorder,
         redistribution: redistribution }
     end
 
@@ -131,7 +136,7 @@ class TestPassThroughEquivalence < Minitest::Test
     # 5302 section 2), so C and D learn A's Level 2 prefix only through
     # B's up/down entry; both set the AttachedFlag for their Level 1 LSP,
     # all in one area, so false.
-    def level2(who, n, log, level1_orig, srv6)
+    def level2(who, n, log, level1_orig, srv6, sids)
       db = ISIS::Database.new(level: 2, clock: @clock, scheduler: @scheduler, log: log)
       orig = ISIS::Originator.new(system_id: IDS[who], database: db, scheduler: @scheduler, log: log,
                                   minimum_interval: 1, prefixes: [{ prefix: "198.51.100.#{n}/32", metric: 1 }],
@@ -142,6 +147,7 @@ class TestPassThroughEquivalence < Minitest::Test
       decision = ISIS::Spf::Decision.new(system_id: IDS[who], database: db, scheduler: @scheduler, log: log,
                                          forwarding: recorder, attached_flag: level1_orig, leak: leak)
       decision.srv6 = srv6
+      decision.srv6_forwarding = sids
       summary = ISIS::Spf::Summary.new(originator: orig, log: log,
                                        summaries: who == :a ? [{ prefix: "192.0.2.0/24", metric: 2 }] : [])
       { db: db, orig: orig, leak: leak, summary: summary, recorder: recorder, decision: decision }
@@ -216,7 +222,7 @@ class TestPassThroughEquivalence < Minitest::Test
       @host_routes.rows = [HostRoutes.static("198.18.8.0/24")]
       run_for(20)
       @operations = @systems.transform_values do |s|
-        [s[:recorder], s[:l2] && s[:l2][:recorder]].compact.map { |r| r.operations.map(&:to_s) }
+        [s[:recorder], s[:l2] && s[:l2][:recorder], s[:sid_recorder]].compact.map { |r| r.operations.map(&:to_s) }
       end
       self
     end
@@ -240,6 +246,7 @@ class TestPassThroughEquivalence < Minitest::Test
           end,
           routes: s[:decision].routes.values.map(&:to_s),
           srv6: srv6_state(s[:decision]),
+          sids: s[:sids].installed.keys,
           level2: s[:l2] && level2_state(s[:l2]) }
       end
     end
@@ -309,7 +316,7 @@ class TestPassThroughEquivalence < Minitest::Test
     assert(ops[:a].any? { |o| o.start_with?("install 198.18.7.0/24") }, ops[:a].inspect)
     assert(ops[:a].any? { |o| o.start_with?("withdraw 198.18.7.0/24") }, ops[:a].inspect)
     # B reaches A's summary of the area at Level 2.
-    l2 = @plain.operations[:b].last
+    l2 = @plain.operations[:b][1]
     assert(l2.any? { |o| o.start_with?("install 192.0.2.0/24") }, l2.inspect)
     # SRv6: C routes to A's locator; B's summary takes C's locator into
     # Level 2, and its leak takes A's Level 2 locator into Level 1 while
@@ -321,6 +328,12 @@ class TestPassThroughEquivalence < Minitest::Test
     leaked = @plain.states.flat_map { |st| st[:b][:level2][:leaked_locators].map { _1[:locator] } }
     assert_includes leaked, "fc00:0:1::/48"
     assert(final[:c][:srv6][:own].any? { |_, kind, circuit| kind == :end_x && circuit == "c-lan" })
+    # A's SIDs in its kernel: End and End.DT6, and the End.X to B, which
+    # goes when the link is cut and comes back with it.
+    sids = @plain.operations[:a].last
+    assert_equal ["install SID fc00:0:1:: End on sr0", "install SID fc00:0:1:1:: End.DT6 on sr0"], sids.first(2)
+    assert_equal 2, sids.count { _1.start_with?("install SID fc00:0:1:2:: End.X") }, sids.inspect
+    assert_includes sids, "withdraw SID fc00:0:1:2:: End.X"
     assert(@plain.packets.values.sum(&:size) > 500, "few packets")
     assert_operator @plain.states.uniq.size, :>, 20
   end
@@ -329,7 +342,7 @@ class TestPassThroughEquivalence < Minitest::Test
   # not between two runs that happen to have no controls in them.
   MECHANISMS = [ISIS::Runtime::Scheduler, ISIS::Link::SimulatedTransport, ISIS::P2pCircuit, ISIS::P2pCircuit::Level,
                 ISIS::LanCircuit, ISIS::Database, ISIS::Originator, ISIS::Pseudonode, ISIS::Spf::Decision,
-                ISIS::Forwarding::Recorder, ISIS::Runtime::Log, ISIS::Spf::Leak,
+                ISIS::Forwarding::Recorder, ISIS::Forwarding::Srv6Table, ISIS::Runtime::Log, ISIS::Spf::Leak,
                 ISIS::Spf::Summary, ISIS::Redistribution, ISIS::Bfd].freeze
 
   def test_every_control_passing_through_changes_nothing

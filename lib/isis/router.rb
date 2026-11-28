@@ -122,7 +122,7 @@ module ISIS
     end
 
     attr_reader :config, :system_id, :levels, :databases, :originators, :decisions, :interfaces, :segment_routing, :srv6,
-                :label_table, :flex_config, :flex_algos,
+                :label_table, :srv6_forwarding, :srv6_refusal, :flex_config, :flex_algos,
                 :leak, :summary, :redistributions, :adapters, :log, :scheduler, :clock, :bfd
 
     def initialize(config, clock:, scheduler:, log:, host:)
@@ -408,6 +408,7 @@ module ISIS
         end
       end
       @label_table = build_label_table
+      @srv6_forwarding = build_srv6_forwarding
       link_down_routes
       @leak = both? ? Spf::Leak.new(originator: @originators[1], log: @log, policy: self.class.leak_policy(@config[:leak])) : nil
       @summary = both? ? Spf::Summary.new(originator: @originators[2], log: @log, summaries: @config.fetch(:summaries, [])) : nil
@@ -535,6 +536,24 @@ module ISIS
       Forwarding::LabelTable.new(adapter: @adapters.values.first, log: @log)
     end
 
+    # With srv6 and forwarding, this system's SIDs for both levels, through
+    # the first level's adapter, once the host has the SRv6 dummy (Host#
+    # srv6). A host without it is logged, with why, and installs no SID;
+    # the locators and SIDs are still advertised and the routes installed.
+    def build_srv6_forwarding
+      @srv6_refusal = nil
+      return nil unless @srv6 && !@adapters.empty?
+
+      if @host.respond_to?(:srv6)
+        @srv6_refusal = @host.srv6(@srv6.interface)
+        if @srv6_refusal
+          @log.error("SRv6 SIDs not installed: #{@srv6_refusal}", kind: :srv6, change: :refused)
+          return nil
+        end
+      end
+      Forwarding::Srv6Table.new(adapter: @adapters.values.first, log: @log, device: @srv6.interface)
+    end
+
     # The circuits of the interfaces whose configuration says adj_sid:
     # false. A LAN circuit at both levels is named for its level.
     def no_adj_sid = circuits_without(:adj_sid)
@@ -576,6 +595,7 @@ module ISIS
       d.ti_lfa = ti_lfa_modes
       d.flex_algo = @flex_algos[level]
       d.srv6 = @srv6
+      d.srv6_forwarding = @srv6_forwarding
       @interfaces.each do |i|
         c = i.circuits.fetch(level)
         d.attach(i.broadcast? ? c : c.levels.fetch(level))

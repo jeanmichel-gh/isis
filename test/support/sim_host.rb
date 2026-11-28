@@ -34,6 +34,16 @@ class SimHost
 
   def routes = @routes || []
 
+  # The SRv6 dummy the router asked for, and what to answer: nil, it is
+  # there, unless a test sets why not.
+  attr_reader :srv6_device
+  attr_writer :srv6_refusal
+
+  def srv6(device)
+    @srv6_device = device
+    @srv6_refusal
+  end
+
   # The interfaces Router#link_down_routes asked to pass over when down.
   attr_reader :link_down
 

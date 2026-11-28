@@ -71,6 +71,9 @@ module ISIS
       # (Spf::Srv6), kept as +srv6_table+.
       attr_accessor :srv6
       attr_reader :srv6_table
+      # A Forwarding::Srv6Table this system's own SIDs are installed
+      # through, or nil.
+      attr_accessor :srv6_forwarding
 
       def initialize(system_id:, database:, scheduler:, log:, max_path_splits: MAXIMUM_PATH_SPLITS,
                      max_path_metric: MAX_PATH_METRIC, delay: 0, forwarding: nil,
@@ -96,6 +99,7 @@ module ISIS
         @flex_backups = {}
         @srv6 = nil
         @srv6_table = nil
+        @srv6_forwarding = nil
         @circuits = []
         @routes = {}
         @paths = {}
@@ -184,6 +188,7 @@ module ISIS
         report(before, @routes, why)
         install(before, @routes, old_labels, old_backups)
         @label_table&.update(level, @labels, @flex_labels.values)
+        @srv6_forwarding&.update(level, @srv6_table&.own)
         @routes
       end
 

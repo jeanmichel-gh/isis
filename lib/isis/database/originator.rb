@@ -526,7 +526,7 @@ module ISIS
       list << Tlv::DynamicHostname.new(@hostname) if @hostname
       list << Tlv::IpInterfaceAddresses.new(@ip_addresses) unless @ip_addresses.empty?
       list << Tlv::Ipv6InterfaceAddresses.new(@ipv6_addresses) unless @ipv6_addresses.empty?
-      extra = @srv6 ? [@srv6.capability_subtlv] : []
+      extra = @srv6 ? @srv6.capability_subtlvs : []
       if injected_capability?
         list.concat(@injected.select { |t| t.is_a?(Tlv::RouterCapability) })
       elsif @segment_routing && @flex_algo

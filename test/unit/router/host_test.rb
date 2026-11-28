@@ -64,4 +64,16 @@ class TestRouterHost < Minitest::Test
     none = ISIS::Router::Host.new(log: nil, proc_mpls: File.join(@dir, "none"))
     assert_match(/mpls_router module/, none.mpls(%w[eth1], highest: 10))
   end
+
+  # The SRv6 dummy: there and up (IFF_UP, 0x1, in sysfs's flags; a dummy
+  # read 0x83 on Linux 7.0), or why not.
+  def test_srv6_dummy
+    dir = File.join(@dir, "net", "sr0")
+    assert_match(/sr0 does not exist; make it with `ip link add sr0 type dummy`/, @host.srv6("sr0"))
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, "flags"), "0x82\n")
+    assert_equal "the SRv6 interface sr0 is down", @host.srv6("sr0")
+    File.write(File.join(dir, "flags"), "0x83\n")
+    assert_nil @host.srv6("sr0")
+  end
 end

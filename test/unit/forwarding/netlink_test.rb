@@ -320,4 +320,76 @@ class TestForwardingNetlink < Minitest::Test
     assert_equal 1, @nl.flush_labels
     assert_equal "080001000426c100", hex(@socket.sent.last)[-16..], "17004 is 0x426c"
   end
+
+  # --- SRv6 SIDs. The attributes after RTA_TABLE are the ones iproute2
+  # 6.19 sent, captured with strace in a network namespace on the lab VM,
+  # Linux 7.0, 2026-11-28, with sr0 ifindex 3 and ab ifindex 2:
+  #
+  #   ip -6 route add fc00:0:1::/128 encap seg6local action End dev sr0 proto 187 metric 21
+  #   ip -6 route add fc00:0:1:2::/128 encap seg6local action End.X nh6 fe80::48aa:8eff:fecb:5986 oif ab dev ab proto 187 metric 21
+  #   ip -6 route add fc00:0:1:1::/128 encap seg6local action End.DT6 table 254 dev sr0 proto 187 metric 21
+  #
+  # rtmsg: 0a AF_INET6, 80 /128, fe main, bb 187, 00 universe, 01 unicast.
+  # iproute2 sends no RTA_TABLE; isisd sends it first, as for every route.
+  # RTA_ENCAP 1680 nests SEG6_LOCAL_ACTION 0100 (End 1, End.X 2, End.DT6
+  # 7), then End.DT6's SEG6_LOCAL_TABLE 0300 fe, or End.X's
+  # SEG6_LOCAL_NH6 0500 and SEG6_LOCAL_OIF 0700; RTA_ENCAP_TYPE 1500 holds
+  # 0700, LWTUNNEL_ENCAP_SEG6_LOCAL; RTA_PRIORITY 21; RTA_OIF.
+  RTMSG_SID = "0a800000febb000100000000" "08000f00fe000000"
+
+  def own(sid, behavior, kind, adjacency = nil)
+    ISIS::Spf::Srv6::Own.new(sid: sid, behavior: behavior, kind: kind, locator: "main", adjacency: adjacency)
+  end
+
+  def sid_netlink
+    nl = ISIS::Forwarding::Netlink.new(log: @log, socket: @socket, priority: 21)
+    nl.define_singleton_method(:ifindex) { |name| { "sr0" => 3, "ab" => 2 }.fetch(name) }
+    nl
+  end
+
+  def test_an_end_sid_is_iproute2s
+    m = sid_netlink.seg6local_message("fc00:0:1::", "End", 3)
+    assert_equal "1800" "0505", hex(m.byteslice(4, 4))
+    assert_equal RTMSG_SID + "14000100fc000000000100000000000000000000" "0c001680" "0800010001000000" \
+                 "060015000700" "0000" "0800060015000000" "0800040003000000", body(m)
+  end
+
+  def test_an_end_dt6_sid_is_iproute2s
+    m = sid_netlink.seg6local_message("fc00:0:1:1::", "End.DT6", 3)
+    assert_equal RTMSG_SID + "14000100fc000000000100010000000000000000" "14001680" "0800010007000000" "08000300fe000000" \
+                 "060015000700" "0000" "0800060015000000" "0800040003000000", body(m)
+  end
+
+  def test_an_end_x_sid_is_iproute2s
+    m = sid_netlink.seg6local_message("fc00:0:1:2::", "End.X", 2, nh6: "fe80::48aa:8eff:fecb:5986")
+    assert_equal RTMSG_SID + "14000100fc000000000100020000000000000000" "28001680" "0800010002000000" \
+                 "14000500fe8000000000000048aa8efffecb5986" "0800070002000000" \
+                 "060015000700" "0000" "0800060015000000" "0800040002000000", body(m)
+  end
+
+  # apply: End and End.DT6 on the device the operation names, End.X on its
+  # adjacency's interface to the neighbour's link-local address; a
+  # withdrawal is the /128 at the adapter's priority.
+  def test_apply_a_sid
+    nl = sid_netlink
+    @socket.queue(ack(1))
+    assert nl.apply(ISIS::Forwarding::SidOperation.new(kind: :install, sid: own("fc00:0:1::", "End", :end), device: "sr0"))
+    assert_equal "0800040003000000", hex(@socket.sent.last)[-16..]
+    a = ISIS::Spf::Adjacency.new(circuit: "ab", neighbor: "\x00\x00\x00\x00\x00\x02".b, circuit_id: 1,
+                                 address6: "fe80::48aa:8eff:fecb:5986")
+    @socket.queue(ack(2))
+    assert nl.apply(ISIS::Forwarding::SidOperation.new(kind: :install, sid: own("fc00:0:1:2::", "End.X", :end_x, a),
+                                                       device: "sr0"))
+    assert_includes hex(@socket.sent.last), "14000500fe8000000000000048aa8efffecb5986"
+    @socket.queue(ack(3))
+    assert nl.apply(ISIS::Forwarding::SidOperation.new(kind: :withdraw, sid: own("fc00:0:1::", "End", :end), device: "sr0"))
+    assert_equal hex(nl.delete_message(:ipv6, "fc00:0:1::/128").byteslice(16..)), hex(@socket.sent.last.byteslice(16..))
+  end
+
+  def test_an_end_x_without_an_address_is_not_installed
+    a = ISIS::Spf::Adjacency.new(circuit: "ab", neighbor: "\x00\x00\x00\x00\x00\x02".b, circuit_id: 1)
+    refute sid_netlink.apply(ISIS::Forwarding::SidOperation.new(kind: :install, sid: own("fc00:0:1:2::", "End.X", :end_x, a),
+                                                                device: "sr0"))
+    assert_empty @socket.sent
+  end
 end
