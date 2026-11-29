@@ -16,8 +16,9 @@ are seg6local routes, its MSDs measured and sent, and traffic with a
 SID list crosses FRR and isisd both ways ("Step 4's gate"). Step 5,
 TI-LFA over SRv6, is built (#156, 2026-11-28): `Spf::Srv6Backups` and the
 `encap seg6` backups in the kernel, which takes one on carrier loss with
-isisd stopped ("Step 5's gate"). Step 6a, the injector, is in
-review. Steps 6b to 9 are not started.
+isisd stopped ("Step 5's gate"). Step 6a, the injector, is built
+(#161, 2026-11-29). Step 6b, the `SRV6` entries in the fault matrix
+against FRR 10.5.1, is in review. Steps 6c to 9 are not started.
 
 This is P6's IS-IS half in routescope's `docs/protocol-coverage.md`:
 "IS-IS SRv6 locators and SIDs, BGP services over SRv6. The VM's kernel
@@ -1276,9 +1277,13 @@ One pull request each, in order. Each is small.
 6. **The injector**, in two pull requests. 6a: the simulator's
    `srv6`, the `SRV6` catalog through `/api/fault`, the three
    behaviours and the locator actions, against an ordinary Router on
-   simulated wires (`test/unit/sim/srv6_test.rb`). 6b: the fault matrix
-   against FRR in network namespaces, and the TI-LFA topologies with
-   SRv6 SIDs, which need step 5's `Spf::Srv6Backups`.
+   simulated wires (`test/unit/sim/srv6_test.rb`). 6b: the `SRV6`
+   entries in the fault matrix, against isisd and FRR in network
+   namespaces (`test/interop/frr_srv6_fault_test.rb`). 6c: the TI-LFA
+   topologies with SRv6 SIDs, which need step 5's `Spf::Srv6Backups`,
+   and SRv6's three of its own. 6b and 6c were one pull request in this
+   list; the topologies need a lab of their own on real routers, as
+   flex-algo's 7b did, so they are apart.
 7. **`isis4r-srv6`.** The lab, with f1 and f2, and its scenarios.
 8. **Flex-algo locators**, after flex-algo's steps 4 and 5: locators
    and End.X SIDs per algorithm, the locator route from K's tree, TI-LFA

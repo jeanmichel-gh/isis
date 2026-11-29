@@ -224,9 +224,12 @@ its round trip, and, read by `Spf::Srv6.read`, to its finding and no
 other. One finding has no entry: `locator_not_longest` needs a second
 system. A group of their own, as flex-algo's are: `entry` finds them, so
 isis4r-sim's `POST /api/fault` and `/api/plan` serve them, on a locator
-of the fault's own (`docs/simulator.md`). `ISIS::Fault.srv6_catalog`,
-`srv6_entry`, `srv6_tlvs` and `srv6_build` give them, a Level 2 LSP by
-default, each with its finding's channel, expectation and clause.
+of the fault's own (`docs/simulator.md`). In the fault matrix too:
+`test/interop/frr_srv6_fault_test.rb` gives each to isisd and FRR in
+s1's own LSP, as the SR entries are given (`docs/fault-matrix.md`,
+"SRv6 data"). `ISIS::Fault.srv6_catalog`, `srv6_entry`, `srv6_tlvs` and
+`srv6_build` give them, a Level 2 LSP by default, each with its
+finding's channel, expectation and clause.
 
 | Entry | Finding | Builds |
 | --- | --- | --- |
@@ -422,9 +425,10 @@ link through p2:
 
 ## The fault matrix
 
-`docs/fault-matrix.md` shows what isisd and FRR's isisd do with each SR
-entry, topology and packet beside what the RFC expects. `rake
-fault_matrix` writes it, as root with FRR, from what the interop tests
-measured: `frr_sr_fault_test.rb`, `frr_ti_lfa_test.rb` and
-`kernel_ti_lfa_test.rb`. `test/docs/fault_matrix_test.rb` fails when the
+`docs/fault-matrix.md` shows what isisd and FRR's isisd do with each SR,
+flex-algo and SRv6 entry, topology and packet beside what the RFC
+expects. `rake fault_matrix` writes it, as root with FRR, from what the
+interop tests measured: `frr_sr_fault_test.rb`, `frr_ti_lfa_test.rb`,
+`kernel_ti_lfa_test.rb`, `frr_flex_fault_test.rb`,
+`frr_flex_algo_topology_test.rb` and `frr_srv6_fault_test.rb`. `test/docs/fault_matrix_test.rb` fails when the
 catalog gains an entry the matrix does not show.

@@ -90,4 +90,31 @@ class TestFaultMatrixDoc < Minitest::Test
     assert_equal false, FaultMatrix.flex_data_cell(:fad_eag_length, { taken: false, fad: nil, added: [] })[:agrees]
     assert_equal "prints no FAPM", FaultMatrix.flex_data_cell(:fapm_twice, { taken: true, printed: nil, added: [] })[:text]
   end
+
+  # SRv6's cells: isisd judged on its whole reading, FRR on its route.
+  def test_srv6_cells
+    read = { taken: true, route: true, locator: true, flags: [], end_sids: ["End L::"], end_x: ["L:1::"],
+             finding: "x_flag_mismatch" }
+    assert_equal({ text: "routes the locator; reads it, End SIDs End L::; End.X L:1::; finding x_flag_mismatch",
+                   agrees: true }, FaultMatrix.srv6_cell(:x_flag_mismatch, read))
+    assert_equal false, FaultMatrix.srv6_cell(:x_flag_mismatch, read.merge(flags: %w[X]))[:agrees]
+    assert_equal false, FaultMatrix.srv6_cell(:x_flag_mismatch, read.merge(route: false))[:agrees]
+    assert_equal false, FaultMatrix.srv6_cell(:end_sid_outside_locator, read)[:agrees]
+    ignored = { taken: true, route: true, locator: false, flags: [], end_sids: [], end_x: [] }
+    assert_equal({ text: "routes the locator; ignores its TLV 27", agrees: true },
+                 FaultMatrix.srv6_cell(:locator_size_invalid, ignored))
+    printed = { taken: true, route: true, locators: 2, end_sids: ["End L::", "End L::"], end_x: [] }
+    assert_equal({ text: "routes the locator; prints 2 TLV 27 entries; End SIDs End L::, End L::", agrees: true },
+                 FaultMatrix.srv6_cell(:locator_algorithm_conflict, printed))
+    assert_equal({ text: "discards s1's LSP, keeps the one before", agrees: false },
+                 FaultMatrix.srv6_cell(:locator_size_invalid, printed.merge(taken: false)))
+    e = ISIS::Fault.srv6_catalog.find { _1[:name] == :fapm_in_locator }
+    assert_equal "route it, read it, End SIDs End L:: (RFC 9350 8)", FaultMatrix.expect_text(e, :srv6)
+    e = ISIS::Fault.srv6_catalog.find { _1[:name] == :locator_algorithm_conflict }
+    assert_equal "route it from TLV 236, ignore its TLV 27 (RFC 9352 7.2)", FaultMatrix.expect_text(e, :srv6)
+  end
+
+  def test_every_srv6_entry_has_an_outcome
+    assert_equal ISIS::Fault.srv6_names, FaultMatrix::SRV6_OUTCOME.keys
+  end
 end

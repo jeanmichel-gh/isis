@@ -39,8 +39,14 @@ class SrFaultLab
   # of their own, so a FAD in s1's LSP is the only one; FRR runs mpls-te
   # so it reads link attributes. For the flex-algo entries
   # (ISIS::Fault::FLEX_ALGO_CATALOG).
-  def initialize(prefix, flex: false)
+  #
+  # With +srv6+, every system runs IPv6 and SRv6 as well: s1
+  # fc00:0:9::/48, r fc00:0:5::/48 from the topology's srv6, isisd
+  # fc00:0:1::/48, FRR fc00:0:2::/48, each block 32, node 16, function
+  # 16. For the SRv6 entries (ISIS::Fault::SRV6_CATALOG).
+  def initialize(prefix, flex: false, srv6: false)
     @flex = flex
+    @srv6 = srv6
     @prefix = prefix
     @dir = Dir.mktmpdir("isis4r-#{prefix}")
     @run = "/var/run/frr/#{prefix}"
@@ -132,15 +138,25 @@ class SrFaultLab
 
   private
 
+  SRV6_STRUCTURE = { "block" => 32, "node" => 16, "function" => 16, "argument" => 0 }.freeze
+
+  # The srv6 section of a system whose locator is +prefix+.
+  def srv6_config(prefix)
+    { "srv6" => { "locators" => [{ "name" => "main", "prefix" => prefix, "structure" => SRV6_STRUCTURE }] } }
+  end
+
   def start_sim
     iface = ->(name, k) { { "name" => name, "ip_addresses" => ["10.2.#{k}.1"], "hello_interval" => 1, "hello_multiplier" => 10 } }
     file = File.join(@dir, "sim.yml")
+    own = { "system_id" => "0000.0000.0009", "hostname" => "s1", "areas" => ["49.0001"], "level" => 1,
+            "metric_style" => "wide", "minimum_lsp_interval" => 1, "router_id" => "10.255.0.9",
+            "segment_routing" => { "srgb" => [{ "start" => 17_000, "size" => SIZE }] },
+            "interfaces" => [iface.call("toI", 1), iface.call("toF", 2)] }
+    own.merge!("ipv6" => true, **srv6_config("fc00:0:9::/48")) if @srv6
     File.write(file, {
-      "simulator" => { "system_id" => "0000.0000.0009", "hostname" => "s1", "areas" => ["49.0001"], "level" => 1,
-                       "metric_style" => "wide", "minimum_lsp_interval" => 1, "router_id" => "10.255.0.9",
-                       "segment_routing" => { "srgb" => [{ "start" => 17_000, "size" => SIZE }] },
-                       "interfaces" => [iface.call("toI", 1), iface.call("toF", 2)] },
+      "simulator" => own,
       "segment_routing" => {},
+      **(@srv6 ? { "srv6" => {} } : {}),
       "routers" => [{ "name" => "r", "system_id" => "0000.0000.0005", "loopback" => "10.255.0.5", "sid" => 5,
                       "srgb" => [{ "start" => R_SRGB, "size" => SIZE }] }],
       "links" => [{ "from" => "s1", "to" => "r" }]
@@ -158,7 +174,8 @@ class SrFaultLab
       "segment_routing" => { "srgb" => [{ "start" => ISISD_SRGB, "size" => SIZE }] },
       "prefixes" => [{ "prefix" => "10.255.0.1/32", "metric" => 0, "sid" => 1 }],
       "interfaces" => [{ "name" => "toS", "ip_addresses" => ["10.2.1.2"], "hello_interval" => 1, "hello_multiplier" => 10 }]
-    }.merge(@flex ? { "flex_algo" => [{ "algorithm" => 128, "advertise" => false }] } : {}).to_yaml)
+    }.merge(@flex ? { "flex_algo" => [{ "algorithm" => 128, "advertise" => false }] } : {})
+     .merge(@srv6 ? { "ipv6" => true, "router_id" => "10.255.0.1", **srv6_config("fc00:0:1::/48") } : {}).to_yaml)
     @pids["isisd"] = Process.spawn("ip", "netns", "exec", ns("isisd"), RbConfig.ruby, "#{ROOT}/exe/isisd", "-c", file,
                                    "-s", socket("isisd"), "-l", "-", %i[out err] => File.join(@dir, "isisd.log"))
   end
@@ -174,6 +191,7 @@ class SrFaultLab
       log file #{File.join(@dir, 'frr.log')} informational
       interface toS
        ip router isis LAB
+      #{@srv6 ? ' ipv6 router isis LAB' : ''}
        isis network point-to-point
        isis hello-interval 1
        isis hello-multiplier 10
@@ -194,11 +212,25 @@ class SrFaultLab
     File.write(zebra, "hostname frr\n")
     FileUtils.touch(File.join(@dir, "frr.log"))
     sh "chown -R frr:frr #{@run} #{@etc} #{@dir}"
-    { "zebra" => zebra, "isisd" => conf }.each do |d, f|
+    # FRR's locator is zebra's, and FRR 10.5.1 takes zebra's lines
+    # through mgmtd, so with srv6 mgmtd runs too and the locator goes in
+    # through vtysh once the daemons are up, as FrrLab's frr_zebra.
+    daemons = { "zebra" => zebra, "isisd" => conf }
+    daemons = { "mgmtd" => nil }.merge(daemons) if @srv6
+    daemons.each do |d, f|
       out = File.join(@dir, "#{d}.start.log")
-      cmd = "ip netns exec #{ns('frr')} #{FRR}/#{d} -N #{@prefix} -d -f #{f} -i #{@run}/#{d}.pid"
+      cmd = "ip netns exec #{ns('frr')} #{FRR}/#{d} -N #{@prefix} -d #{f ? "-f #{f} " : ''}-i #{@run}/#{d}.pid"
       system("#{cmd} > #{out} 2>&1") or raise "failed: #{cmd}\n#{File.read(out)}"
     end
+    srv6_frr if @srv6
+  end
+
+  # FRR's locator, fc00:0:2::/48, and isisd's use of it.
+  def srv6_frr
+    lines = ["segment-routing", "srv6", "locators", "locator MAIN",
+             "prefix fc00:0:2::/48 block-len 32 node-len 16 func-bits 16", "exit", "exit", "exit", "exit",
+             "router isis LAB", "segment-routing srv6", "locator MAIN"]
+    Open3.capture3("ip", "netns", "exec", ns("frr"), "vtysh", "-N", @prefix, "-c", "configure", *lines.flat_map { ["-c", _1] })
   end
 
   def cleanup
@@ -209,7 +241,7 @@ class SrFaultLab
       nil
     end
     @pids.clear
-    %w[zebra isisd].each do |d|
+    %w[zebra isisd mgmtd].each do |d|
       pid = File.read("#{@run}/#{d}.pid").to_i
       Process.kill("TERM", pid) if pid.positive?
     rescue Errno::ENOENT, Errno::ESRCH
