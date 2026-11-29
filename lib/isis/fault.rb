@@ -112,10 +112,10 @@ module ISIS
     # locator_not_longest, which needs a second system.
     #
     # The codec builds them (step 1), and each round trips; read by
-    # Spf::Srv6.read, each makes its finding (step 3). The group is not
-    # in Fault.catalog, which the injector and the fault matrix serve:
-    # srv6_catalog gives it, until the injector's step takes it
-    # (docs/design/srv6.md, "Work", 6).
+    # Spf::Srv6.read, each makes its finding (step 3). A group of its
+    # own, srv6_catalog, as flex-algo's is: #entry finds it, so
+    # isis4r-sim's /api/fault and /api/plan serve it (step 6), on a
+    # locator of the fault's own (Sim::Simulator#fault).
     SRV6_STRUCTURE = { block: 32, node: 16, function: 16, argument: 0 }.freeze
 
     SRV6_CATALOG = [
@@ -381,7 +381,28 @@ module ISIS
       [:delay_change, "link's delay, both ways, is delay microseconds for hold seconds, then what it was",
        "RFC 9350 5.1, metric type 1",
        "a delay algorithm's paths leave link while its delay makes another path shorter, and come back after",
-       { link: nil, delay: 100_000, hold: 30 }, [:link]]
+       { link: nil, delay: 100_000, hold: 30 }, [:link]],
+      # SRv6's (docs/design/srv6.md, "3. Negative tests"), for a simulated
+      # system with a locator (the topology's srv6).
+      [:locator_flap, "router withdraws its locator, TLV 27, the locator in TLV 236 and its End.X SIDs, for down " \
+                      "seconds, then advertises it again for up seconds, count times",
+       "RFC 9352 5, 7",
+       "every router drops its route to router's locator, and any repair that names one of router's SIDs, while " \
+       "it is withdrawn, and has them again once it is back",
+       { router: nil, count: 3, down: 10, up: 10 }, [:router]],
+      [:end_x_change, "router's End.X SIDs take new values every interval seconds, count times, its LSPs generated " \
+                      "again each time; interval seconds after the last, the first values again",
+       "RFC 9352 8, RFC 9855 7.2",
+       "a router whose repair names one of router's End.X SIDs names the value router advertises now, never one " \
+       "it advertised before",
+       { router: nil, count: 3, interval: 10 }, [:router]],
+      [:locator_shared, "other advertises router's locator as well, in TLV 27 with router's End SIDs and in TLV 236, " \
+                        "the A flag clear, until behave.stop",
+       "RFC 9352 6",
+       "no rule: section 6 makes a locator anycast when one of its advertisements sets A, and node specific when " \
+       "\"advertised by a single node and without an A-flag\"; two nodes without A are neither. What each router " \
+       "does is recorded",
+       { router: nil, other: nil }, %i[router other]]
     ].freeze
 
     # How far srgb_change moves a block unless told.
@@ -495,8 +516,8 @@ module ISIS
     end
 
     def entry(name)
-      (catalog + flex_algo_catalog).find { |e| e[:name] == name } or
-        raise ArgumentError, "unknown fault #{name.inspect}; the faults are #{(names + flex_algo_names).join(', ')}"
+      (catalog + flex_algo_catalog + srv6_catalog).find { |e| e[:name] == name } or
+        raise ArgumentError, "unknown fault #{name.inspect}; the faults are #{(names + flex_algo_names + srv6_names).join(', ')}"
     end
 
     # What an entry is built for: the system, its loopback and index, its

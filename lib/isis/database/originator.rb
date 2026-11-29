@@ -380,6 +380,14 @@ module ISIS
     # The prefixes this system takes from outside IS-IS, as Redistribution
     # chooses them or a test sets them. A change is a change of content
     # (7.3.6).
+    # This system's Srv6::Local, or nil for none: its locators, End and
+    # End.X SIDs and TLV 242's SRv6 sub-TLVs come and go with it. The
+    # simulator withdraws a simulated system's locator this way.
+    def srv6=(local)
+      @srv6 = local
+      changed(local ? "SRv6 locators #{local.locators.map(&:prefix).join(', ')}" : "SRv6 withdrawn") if @generated_at
+    end
+
     def external_prefixes=(list)
       @external_prefixes = list
       changed("external prefixes changed") if @generated_at

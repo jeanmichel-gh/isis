@@ -222,8 +222,9 @@ End.X SID with a SID Structure. Each is named for the finding it will
 make. `test/unit/fault_srv6_test.rb` holds each to its one change, to
 its round trip, and, read by `Spf::Srv6.read`, to its finding and no
 other. One finding has no entry: `locator_not_longest` needs a second
-system. The injector serves `Fault.catalog`, and these are not in it
-yet; that is the design's step 6. Until then `ISIS::Fault.srv6_catalog`,
+system. A group of their own, as flex-algo's are: `entry` finds them, so
+isis4r-sim's `POST /api/fault` and `/api/plan` serve them, on a locator
+of the fault's own (`docs/simulator.md`). `ISIS::Fault.srv6_catalog`,
 `srv6_entry`, `srv6_tlvs` and `srv6_build` give them, a Level 2 LSP by
 default, each with its finding's channel, expectation and clause.
 
@@ -367,9 +368,11 @@ The catalog's fourth group, `ISIS::Fault::BEHAVIOURS`: misbehaviour
 over time, each a named script isis4r-sim runs
 (`Sim::Simulator#behave`, `POST /api/behave`, `docs/simulator.md`). One
 runs at a time. `flap`, `participation_flap`, `fad_takeover` and
-`delay_change` end on their own; the others hold until `behave_stop`.
+`delay_change` end on their own, and so do `locator_flap` and
+`end_x_change`; the others hold until `behave_stop`.
 `behave_stop` undoes what any of them did. The flex-algo behaviours
-need a simulated system with `flex_algo` (`docs/simulator.md`).
+need a simulated system with `flex_algo`, and the SRv6 ones one with a
+locator (`srv6`, `docs/simulator.md`).
 
 | Behaviour | Section | Parameters | The simulator | Expects |
 | --- | --- | --- | --- | --- |
@@ -379,6 +382,9 @@ need a simulated system with `flex_algo` (`docs/simulator.md`).
 | `fad_takeover` | RFC 9350 5.3 | `router`; `algorithm` 128; `priority` 255; `metric_type`, optional; `hold` 30 | router advertises a FAD for algorithm at priority, with metric_type when given, for hold seconds, then what it advertised before | every router that takes part in algorithm selects router's FAD while it is advertised, unless one of greater priority, or System ID at the same, is there, and the one before after; the paths follow the winner's metric type |
 | `participation_flap` | RFC 9350 11, 13 | `router`; `algorithm` 128; `count` 3; `down` 10; `up` 10 | router leaves algorithm out of its SR-Algorithm, and its Prefix-SIDs for it, for down seconds, then lists it again for up seconds, count times | every router prunes router from algorithm while it does not list it, so no path in algorithm crosses it and its prefixes have no label route in algorithm; all come back once it lists it again |
 | `delay_change` | RFC 9350 5.1, metric type 1 | `link`; `delay` 100000; `hold` 30 | link's delay, both ways, is delay microseconds for hold seconds, then what it was | a delay algorithm's paths leave link while its delay makes another path shorter, and come back after |
+| `locator_flap` | RFC 9352 5, 7 | `router`; `count` 3; `down` 10; `up` 10 | router withdraws its locator, TLV 27, the locator in TLV 236 and its End.X SIDs, for down seconds, then advertises it again for up seconds, count times | every router drops its route to router's locator, and any repair that names one of router's SIDs, while it is withdrawn, and has them again once it is back |
+| `end_x_change` | RFC 9352 8, RFC 9855 7.2 | `router`; `count` 3; `interval` 10 | router's End.X SIDs take new values every interval seconds, count times, its LSPs generated again each time; interval seconds after the last, the first values again | a router whose repair names one of router's End.X SIDs names the value router advertises now, never one it advertised before |
+| `locator_shared` | RFC 9352 6 | `router`; `other` | other advertises router's locator as well, in TLV 27 with router's End SIDs and in TLV 236, the A flag clear, until behave.stop | no rule: section 6 makes a locator anycast when one of its advertisements sets A, and node specific when "advertised by a single node and without an A-flag"; two nodes without A are neither. What each router does is recorded |
 
 ```ruby
 sim.behave(:flap, circuit: "a", count: 2, down: 8, up: 12)

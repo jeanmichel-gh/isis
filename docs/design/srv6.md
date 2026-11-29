@@ -16,7 +16,8 @@ are seg6local routes, its MSDs measured and sent, and traffic with a
 SID list crosses FRR and isisd both ways ("Step 4's gate"). Step 5,
 TI-LFA over SRv6, is built (#156, 2026-11-28): `Spf::Srv6Backups` and the
 `encap seg6` backups in the kernel, which takes one on carrier loss with
-isisd stopped ("Step 5's gate"). Steps 6 to 9 are not started.
+isisd stopped ("Step 5's gate"). Step 6a, the injector, is in
+review. Steps 6b to 9 are not started.
 
 This is P6's IS-IS half in routescope's `docs/protocol-coverage.md`:
 "IS-IS SRv6 locators and SIDs, BGP services over SRv6. The VM's kernel
@@ -1142,18 +1143,30 @@ agree, as for SR-MPLS. Then:
   `no_decap_sid`), Q the destination's node (`decap_local`, until the
   step's measurement decides), and a repair through a uSID node named
   as single-CSID containers.
-- **Behaviours**, in the simulator: a locator that flaps, an End.X SID
-  that changes value on each LSP refresh, and a locator advertised by
-  two systems without the A flag (section 6: "MUST be considered node
-  specific").
+- **Behaviours**, in the simulator: a locator that flaps
+  (`locator_flap`), End.X SIDs that change value every interval
+  (`end_x_change`), and a locator advertised by two systems without the
+  A flag (`locator_shared`). Read in step 6: section 6 gives no rule
+  for that last one. It makes a locator anycast when "at least one of
+  them sets the A-flag", and node specific when it is "advertised by a
+  single node and without an A-flag"; two nodes without A are neither.
+  So the behaviour records what each router does. This list said
+  section 6 called it node specific; that was the paraphrase, not the
+  clause.
 
 ### 4. The injector
 
 isis4r-sim's `/api/fault` and `/api/plan` take the `SRV6` cases, with
 `router` and `locator` as parameters. `/api/behave` takes the three
-behaviours. A new action, `/api/locator`, advertises or withdraws a
-simulated system's locator, as the prefix actions do. All under the
-`X-ISIS4R` header rule the other POSTs follow.
+behaviours. Two new actions, `/api/locator.withdraw` and
+`/api/locator.advertise` with `router`, withdraw or advertise a
+simulated system's locator, as `prefixes.withdraw` and
+`prefixes.advertise` do a prefix group; the same name and form as the
+other actions, `sim.locator.withdraw` on the socket. All under the
+`X-ISIS4R` header rule the other POSTs follow. An SRv6 case goes on a
+locator of its own, `fc00:f:N::/48` unless `locator` gives one, beside
+the system's own, whose Router Capability it keeps
+(`docs/simulator.md`).
 
 ### 5 to 7. API, configuration, CLI
 
@@ -1260,9 +1273,12 @@ One pull request each, in order. Each is small.
 5. **TI-LFA over SRv6.** The `decap_local` measurement first, then
    `Spf::Srv6Backups` and the seg6 backups in the kernel. Gate: a link
    fails and the kernel takes the SRv6 backup, traffic loss measured.
-6. **The injector.** The simulator's `srv6`, the `SRV6` catalog,
-   behaviours and `/api/locator`, then the fault matrix against FRR in
-   network namespaces.
+6. **The injector**, in two pull requests. 6a: the simulator's
+   `srv6`, the `SRV6` catalog through `/api/fault`, the three
+   behaviours and the locator actions, against an ordinary Router on
+   simulated wires (`test/unit/sim/srv6_test.rb`). 6b: the fault matrix
+   against FRR in network namespaces, and the TI-LFA topologies with
+   SRv6 SIDs, which need step 5's `Spf::Srv6Backups`.
 7. **`isis4r-srv6`.** The lab, with f1 and f2, and its scenarios.
 8. **Flex-algo locators**, after flex-algo's steps 4 and 5: locators
    and End.X SIDs per algorithm, the locator route from K's tree, TI-LFA

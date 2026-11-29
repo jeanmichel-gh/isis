@@ -97,6 +97,7 @@ links:
 | `links` | links between any two systems, the simulator included by its hostname or `sim` |
 | `segment_routing` | SR-MPLS (RFC 8667) for the simulated systems, and their blocks by default |
 | `affinity_map` | color names to groups, for the links' `affinity` and the routers' `flex_algo`, as isisd's |
+| `srv6` | SRv6 (RFC 9352) for the simulated systems: the block their locators are numbered in, and the locators' structure |
 
 ### grid
 
@@ -130,6 +131,7 @@ links:
 | `srgb` | its own SRGB, a list of `{ start, size }`, in place of the file's |
 | `flex_algo` | with `segment_routing`: the algorithms it takes part in, as isisd's `flex_algo` list |
 | `algorithm_sids` | its loopback's Prefix-SID index per algorithm, `{ 128: 103 }`; needs `flex_algo` and `loopback` |
+| `locator` | with `srv6`: its own locator, in place of the one numbered from its System ID; needs an IPv4 `loopback` |
 
 ### segment_routing
 
@@ -150,6 +152,32 @@ segment_routing:
 grid: { rows: 4, columns: 4, loopbacks: 10.200.0.0/24, sids: 101 }
 routers:
   - { name: r4c4, srgb: [{ start: 20000, size: 8000 }] }
+```
+
+### srv6
+
+With it, every simulated system with an IPv4 loopback, TLV 242's Router
+ID, advertises SRv6 as isisd does (`docs/isisd.md`): TLV 242 with SRv6
+Capabilities and its MSDs, its locator in TLV 27 and in TLV 236, and in
+the locator an End SID, function 0, an End.DT6 SID, function 1, and an
+End.X SID on each of its links, from function 2. Its locator is
+`block:N::/48` for the default structure, N the last group of its
+System ID, so 0000.0000.0102 has `fc00:0:102::/48`, unless its
+`locator` gives one. Two systems' locators may not overlap. The
+simulator's own system takes `srv6` under `simulator:`, as isisd.
+isis4r-sim installs nothing: the simulated systems have no data plane.
+`sim.state` gives each system's `locator`, and whether it is withdrawn.
+
+| Key | Meaning |
+|---|---|
+| `block` | the block, `fc00:0::/32` by default; its length is the structure's `block` |
+| `structure` | `{ block, node, function, argument }`, 32, 16, 16 and 0 by default, as isisd's locator `structure` |
+
+```yaml
+srv6: {}
+grid: { rows: 2, columns: 2, loopbacks: 10.200.0.0/24 }
+routers:
+  - { name: edge, system_id: 0000.0000.0100, loopback: 10.255.1.1, locator: "fc00:0:aa::/48" }
 ```
 
 ### prefixes and externals
@@ -231,6 +259,8 @@ by its number from 1.
 | `aging` | `on` false stops refreshes, so the LSPs run out; true generates them at once |
 | `neighbor.stop` | the simulator's hellos stop, on one `circuit` or all |
 | `neighbor.start` | they start again |
+| `locator.withdraw` | a simulated system's locator leaves its LSPs: TLV 27, the locator in TLV 236, its End.X SIDs and TLV 242's SRv6 sub-TLVs |
+| `locator.advertise` | they come back |
 
 ## API
 
@@ -257,6 +287,8 @@ error naming the parameter or value at fault.
 | `sim.aging` | `on` |
 | `sim.neighbor.stop` | `circuit` |
 | `sim.neighbor.start` | `circuit` |
+| `sim.locator.withdraw` | `router` |
+| `sim.locator.advertise` | `router` |
 
 `sim.state` gives the counts, the metric style and the largest link
 metric it carries, each of the simulator's interfaces with whether it is
@@ -286,7 +318,7 @@ method other than GET and POST.
 | `GET /api/sent` | the faults injected and the octets sent, each with when |
 | `GET /api/catalog` | the fault catalog (`ISIS::Fault`, `docs/protocol-testing.md`) and each POST's parameters |
 | `GET /api/events` | the events after `since=N`, as the socket's `events.subscribe` replays them |
-| `POST /api/fault` | `case`, `router`, `prefix`, `index`: a catalog entry in a system's LSPs, a simulated one's or the simulator's own; the segment routing entries and the flex-algo ones |
+| `POST /api/fault` | `case`, `router`, `prefix`, `index`, `locator`: a catalog entry in a system's LSPs, a simulated one's or the simulator's own; the segment routing entries, the flex-algo ones and the SRv6 ones |
 | `POST /api/plan` | the same, built and answered, injected nowhere |
 | `POST /api/fault.clear` | `router`: takes the injected TLVs out, of one system or, without it, every one |
 | `POST /api/behave` | `name` and its parameters: runs a behaviour of the catalog, one at a time |
@@ -306,6 +338,14 @@ that of its neighbours' next hop; what the simulator forwards is not
 changed. A neighbour learns it as any change, and isisd there
 makes the entry's finding.
 
+An SRv6 entry goes on a locator of its own, `fc00:f:N::/48` unless
+`locator` says: its TLV 27, the locator in TLV 236, and a TLV 22 entry
+to the system's first neighbour, at that link's metric, with the
+entry's End.X SID. They follow the system's own TLVs, and the system
+keeps its Router Capability, which says it is an SRv6 node; so it needs
+a locator of its own (`srv6`). A neighbour that reads SRv6 makes the
+entry's finding on the fault's locator, and keeps the system's own.
+
 A behaviour (`docs/protocol-testing.md`, "Behaviours") is misbehaviour
 over time: `flap` stops and starts the simulator's hellos on a circuit;
 `stale_lsp` leaves a simulated system's LSP as it was while its
@@ -313,7 +353,10 @@ neighbours report it gone; `srgb_change` moves a system's SRGB, the
 simulator's own included; `fad_takeover` has a simulated system
 advertise a FAD at a priority for a while; `participation_flap` takes
 an algorithm out of a simulated system's SR-Algorithm and puts it back;
-`delay_change` changes a link's delay for a while. `GET /api/status` names the one running, and
+`delay_change` changes a link's delay for a while; `locator_flap`
+withdraws a simulated system's locator and advertises it again;
+`end_x_change` gives its End.X SIDs new values; `locator_shared` has a
+second system advertise its locator too, the A flag clear. `GET /api/status` names the one running, and
 `GET /api/catalog` lists them with what the RFC expects. While
 `stale_lsp` holds a system, the actions that would change its LSP are
 refused, and `refresh`, `flush` and `restore` pass it by.
