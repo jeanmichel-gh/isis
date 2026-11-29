@@ -198,6 +198,39 @@ class TestRouterFlexAlgo < Minitest::Test
     assert_equal "link.attributes needs interface", assert_raises(ArgumentError) { call.(api, { "delay" => 1 }) }.message
   end
 
+  # participate: false while running (docs/design/flex-algo.md,
+  # "Participation while isisd runs"): B leaves 128. Its SR-Algorithm and
+  # Prefix-SIDs drop 128, its 128 labels go, A prunes it from 128, and B
+  # ignores A's FAD. Turned on again, all of it comes back.
+  def test_participate_while_running
+    a, b = pair
+    answer = b.set_flex_algo(128, { "participate" => false })
+    assert_equal false, answer[:participate]
+    run_for(10)
+    refute b.flex_algos[1].participating?(128)
+    assert_equal({ algorithm: 128, participating: false, reason: "not configured to participate" },
+                 b.flex_algos[1].statuses[128].to_hash)
+    assert_equal({ algorithms: [0], fads: [], sids: [[0, 2]] }, sent(b, a))
+    assert_empty b.decisions[1].flex_labels
+    refute a.decisions[1].flex_routes[128].key?("10.255.0.2/32"), "A prunes B from 128 (RFC 9350 section 13)"
+    assert_equal [128], a.flex_algos[1].participating, "A still takes part, on its own FAD"
+    b.set_flex_algo(128, { "participate" => true })
+    run_for(10)
+    assert_equal({ algorithms: [0, 128], fads: [], sids: [[0, 2], [128, 102]] }, sent(b, a))
+    assert a.decisions[1].flex_routes[128].key?("10.255.0.2/32")
+    refute_empty b.decisions[1].flex_labels
+  end
+
+  # A system that does not take part may still send its FAD (RFC 9350
+  # section 5.3, "MAY"), and the others select it.
+  def test_a_fad_from_a_system_not_taking_part
+    a, b = pair({ algorithm: 128, priority: 100, participate: false }, { algorithm: 128, advertise: false })
+    assert_equal({ algorithms: [0], fads: [{ algorithm: 128, metric_type: "igp", calc_type: 0, priority: 100 }],
+                   sids: [[0, 1]] }, sent(a, b))
+    assert_equal [128], b.flex_algos[1].participating
+    assert_equal "0000.0000.000a", b.flex_algos[1].statuses[128].origin
+  end
+
   def test_refusals
     refuse = ->(c) { assert_raises(ArgumentError) { ISIS::Router.normalize(c) }.message }
     base = { segment_routing: {}, interfaces: [] }

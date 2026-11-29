@@ -122,7 +122,8 @@ class TestFlexAlgo < Minitest::Test
   def test_change_keeps_the_colors
     c = config({ algorithm: 128, priority: 100, exclude_any: ["red"], include_any: ["red"] })
     e = c.change(128, { priority: 250 })
-    assert_equal({ algorithm: 128, advertise: true, priority: 250, metric_type: "igp", exclude_any: [1], include_any: [1] },
+    assert_equal({ algorithm: 128, advertise: true, participate: true, priority: 250, metric_type: "igp",
+                   exclude_any: [1], include_any: [1] },
                  e.to_hash)
     assert_equal [], c.change(128, { exclude_any: [] }).exclude_any
   end

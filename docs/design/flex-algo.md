@@ -403,9 +403,9 @@ configured algorithm only; adding or removing one needs a restart.
 `algorithm_sids: {128: 101}` with one; before, such a file crashed
 isisd. Not yet checked against FRR: that is step 7's, with the lab's.
 
-### Participation while isisd runs (proposed, 2026-11-29)
+### Participation while isisd runs
 
-Not built. For the owner's approval first.
+Approved 2026-11-29 (#159), with the draft's answers to P1 and P2.
 
 Today a system takes part in each algorithm its file's `flex_algo`
 lists, as long as the winning FAD is one it supports. The only way to
@@ -470,7 +470,17 @@ Tests, when built:
   node stops taking part in an algorithm. Which paths move is measured
   then, not written here.
 
-Questions for the owner:
+As built (2026-11-29): `participate` is in `FlexAlgoConfig::KEYS`, and
+`policy.flex_algo` answers it with the other keys. `show.flex_algo`
+gives such an algorithm with `participating: false`, the reason, and
+neither `winner` nor `candidates`. Measured in
+`test/unit/router_flex_algo_test.rb`: B with `participate: false` sends
+SR-Algorithm 0 alone and no 128 Prefix-SID, drops its 128 labels, and A
+prunes it from 128; turned on again, all of it comes back. A system with
+`participate: false` and `advertise` still sends its FAD, and the other
+selects it.
+
+Questions for the owner, answered by #159's approval as drafted:
 
 - **P1. The key's name.** `participate` follows the RFC's word. Other
   names: `take_part`, or `enabled`.
@@ -627,7 +637,7 @@ that is step 7's.
 - `policy.flex_algo`: change a FAD while isisd runs (priority,
   constraints, metric type), for scenarios. Checked as the file is.
   With `participate`, it also switches whether isisd takes part in the
-  algorithm ("Participation while isisd runs", proposed).
+  algorithm ("Participation while isisd runs").
 - `link.attributes`: change an interface's affinity, delay or TE metric
   while isisd runs, as `link.metric` does for the metric.
   As built (2026-11-29): `interface`, and any of `affinity`, `delay`,

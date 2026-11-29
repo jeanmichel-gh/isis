@@ -8,6 +8,8 @@ module ISIS
   #   flex_algo:
   #     - algorithm: 128          128 to 255 (RFC 9350 section 5.3)
   #       advertise: true         send the FAD; false: take part only
+  #       participate: true       take part; false: configured, not taking
+  #                               part (its FAD still sent with advertise)
   #       priority: 128           0 to 255
   #       metric_type: igp        igp, delay or te (section 5.1)
   #       exclude_any: [red]      colors, names in affinity_map
@@ -25,14 +27,15 @@ module ISIS
   # SR-Algorithm (RFC 9350 section 11). The M flag is not configurable
   # until the step that builds it.
   class FlexAlgoConfig
-    KEYS = %i[algorithm advertise priority metric_type exclude_any include_any include_all exclude_srlg].freeze
+    KEYS = %i[algorithm advertise participate priority metric_type exclude_any include_any include_all
+              exclude_srlg].freeze
     METRIC_TYPES = %w[igp delay te].freeze
     RULES = { exclude_any: :fad_exclude_admin_group, include_any: :fad_include_any_admin_group,
               include_all: :fad_include_all_admin_group }.freeze
 
     # One configured algorithm, its colors as groups.
-    Entry = Struct.new(:algorithm, :advertise, :priority, :metric_type, :exclude_any, :include_any, :include_all,
-                       :exclude_srlg, keyword_init: true) do
+    Entry = Struct.new(:algorithm, :advertise, :participate, :priority, :metric_type, :exclude_any, :include_any,
+                       :include_all, :exclude_srlg, keyword_init: true) do
       # The FAD sub-TLV this system sends for it.
       def fad
         subs = RULES.filter_map { |key, sub| { sub => { groups: self[key] } } unless self[key].empty? }
@@ -41,7 +44,8 @@ module ISIS
       end
 
       def to_hash
-        h = { algorithm: algorithm, advertise: advertise, priority: priority, metric_type: metric_type }
+        h = { algorithm: algorithm, advertise: advertise, participate: participate, priority: priority,
+              metric_type: metric_type }
         %i[exclude_any include_any include_all exclude_srlg].each { |k| h[k] = self[k] unless self[k].empty? }
         h
       end
@@ -120,7 +124,8 @@ module ISIS
         raise ArgumentError, "flex_algo #{algorithm}: metric_type is #{METRIC_TYPES.join(', ')}, not #{metric}"
       end
 
-      Entry.new(algorithm: algorithm, advertise: h.fetch(:advertise, true) ? true : false, priority: priority,
+      Entry.new(algorithm: algorithm, advertise: h.fetch(:advertise, true) ? true : false,
+                participate: h.fetch(:participate, true) ? true : false, priority: priority,
                 metric_type: metric, exclude_any: groups(algorithm, h[:exclude_any]),
                 include_any: groups(algorithm, h[:include_any]), include_all: groups(algorithm, h[:include_all]),
                 exclude_srlg: Array(h[:exclude_srlg]).map { srlg(algorithm, _1) }.uniq)
