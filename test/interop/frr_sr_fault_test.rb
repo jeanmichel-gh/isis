@@ -98,8 +98,16 @@ class TestFrrSrFault < Minitest::Test
 
   def test_each_entry_to_isisd_and_frr
     @lab = SrFaultLab.new("sf#{Process.pid % 1000}").start
-    assert @lab.wait_for(90) { isisd_reading[0] == 17_005 && frr_reading[0] == 17_005 && learned? },
-           "both receivers label r's route through s1 first\n#{@lab.report}"
+    # The base holds each receiver's label for the other's Prefix-SID too:
+    # FRR's 18001 for isisd's index 1, isisd's 16002 for FRR's index 2.
+    # Read before FRR had installed 18001, the base made the first entry
+    # seem to add it (CI, 2026-11-29, on master and on branches).
+    others = { isisd: SrFaultLab::ISISD_SRGB + 2, frr: SrFaultLab::FRR_SRGB + 1 }
+    settled = @lab.wait_for(90) do
+      isisd_reading[0] == 17_005 && frr_reading[0] == 17_005 &&
+        isisd_reading[1].include?(others[:isisd]) && frr_reading[1].include?(others[:frr]) && learned?
+    end
+    assert settled, "both receivers label r's route through s1, and each other's loopback, first\n#{@lab.report}"
     base = { isisd: isisd_reading[1], frr: frr_reading[1] }
     check_frr = frr_version == FRR_VERSION
     ISIS::Fault.catalog.each do |e|
