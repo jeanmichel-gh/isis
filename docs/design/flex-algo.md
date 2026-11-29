@@ -371,8 +371,8 @@ same, and as the average (33) too, as FRR 10.7.1 sends a link with
 `affinity-map` takes bit position 1023 and refuses 1024. A delay or TE
 metric is 24 bits. `srlg` needs `ip_addresses`, since TLV 238 names the
 link by them; past 58 SRLGs it takes a second TLV 238. The interfaces'
-attributes are checked as the file is read; `link.attributes`, to
-change them while isisd runs, is not built yet.
+attributes are checked as the file is read. `link.attributes` changes
+them while isisd runs, checked the same way (below, "API and CLI").
 
 Participation depends on the database, so a change of winning FAD
 regenerates the LSP. The LSP generation timer covers it.
@@ -402,6 +402,81 @@ configured algorithm only; adding or removing one needs a restart.
 `Router.symbolize` now keeps a numeric key, since YAML reads
 `algorithm_sids: {128: 101}` with one; before, such a file crashed
 isisd. Not yet checked against FRR: that is step 7's, with the lab's.
+
+### Participation while isisd runs (proposed, 2026-11-29)
+
+Not built. For the owner's approval first.
+
+Today a system takes part in each algorithm its file's `flex_algo`
+lists, as long as the winning FAD is one it supports. The only way to
+stop taking part is to edit the file and restart. routescope's teaching
+lab needs a scenario where a node stops taking part and its label goes
+(routescope `docs/design/flex-algo-views.md`, "Labs and CI"), and back.
+
+What RFC 9350 says, read from rfc-editor.org on 2026-11-29:
+
+- Participation "is determined by configuration" (section 3).
+- "A router that is not configured to participate in a particular
+  Flex-Algorithm MUST ignore FAD sub-TLV advertisements for such
+  Flex-Algorithm" (section 5.3).
+- "A router that is not participating in a particular Flex-Algorithm
+  MAY advertise the FAD for such Flex-Algorithm" (section 5.3).
+- A router that stops "MUST NOT announce participation" and "MUST
+  remove any forwarding state associated with it" (section 5.3). For SR
+  the announcement is the algorithm in SR-Algorithm (section 11.1).
+- The others prune a node that does not announce it (section 13, "MUST
+  use such pruning" for SR).
+
+The proposal:
+
+- **A key, `participate`**, in each `flex_algo` entry, true by default.
+  With `participate: false` the system is configured for the algorithm
+  but does not take part in it. It is in the file and in
+  `policy.flex_algo`, checked as the other keys are.
+- **What false does**, at each level:
+  - SR-Algorithm no longer lists the algorithm, and the LSP goes out
+    again.
+  - The algorithm's Prefix-SIDs are not sent, as today when the winning
+    FAD is unsupported (8667 section 2.1).
+  - The algorithm's label routes and their backups are removed from the
+    kernel.
+  - Received FADs for it are ignored: no winner is selected.
+    `show.flex_algo` keeps the algorithm, with `participating: false`,
+    `reason: "not configured to participate"`, and no `winner` or
+    `candidates`.
+  - The system's own FAD is still sent when `advertise` is true. So a
+    node can define an algorithm it does not run.
+- **What true does**: the algorithm is selected again, and the rest
+  follows as at start-up. `algorithm_sids` stay in the configuration
+  throughout, so the same Prefix-SIDs come back.
+- **The event**: the `flex_algo` event that a change of participation
+  already gives, with the reason.
+- **Not covered**: adding or removing an algorithm while isisd runs.
+  That still needs a restart. An entry with `participate: false` in the
+  file is how a scenario starts a node outside an algorithm.
+
+SRv6 locators per algorithm follow the same participation once SRv6
+flex-algo is built (P6, isis `docs/design/srv6.md`). That is not here.
+
+Tests, when built:
+
+- Unit: the key read and refused; `Spf::FlexAlgo` with an algorithm not
+  taking part ignores its FADs; a `Router` that turns it off sends
+  SR-Algorithm without it and no Prefix-SID for it, and removes the
+  label routes; turned on again, all of it back.
+- Interop, against FRR in network namespaces: FRR prunes isisd when it
+  stops taking part, and takes it back.
+- Lab: a scenario in `isis4r-flexalgo`, through routescope, where one
+  node stops taking part in an algorithm. Which paths move is measured
+  then, not written here.
+
+Questions for the owner:
+
+- **P1. The key's name.** `participate` follows the RFC's word. Other
+  names: `take_part`, or `enabled`.
+- **P2. `show.flex_algo` while not taking part.** The proposal shows no
+  winner, since 5.3 says to ignore the FADs. The other choice is to show
+  the winner anyway, for the view, and not use it.
 
 ### Calculation
 
@@ -551,8 +626,17 @@ that is step 7's.
 - `show.ti_lfa` and the backups: each gains `algorithm`.
 - `policy.flex_algo`: change a FAD while isisd runs (priority,
   constraints, metric type), for scenarios. Checked as the file is.
+  With `participate`, it also switches whether isisd takes part in the
+  algorithm ("Participation while isisd runs", proposed).
 - `link.attributes`: change an interface's affinity, delay or TE metric
   while isisd runs, as `link.metric` does for the metric.
+  As built (2026-11-29): `interface`, and any of `affinity`, `delay`,
+  `te_metric` and `srlg`, the file's keys; a key given null removes the
+  attribute. A refused change leaves the interface as it was. Each
+  level's LSP goes out again with the new ASLA and TLV 238. It answers
+  the interface's attributes. A link is pruned as its originator
+  advertises it (section 13), so a color on one side prunes that side
+  only.
 - `isis-cli`: `show isis flex-algo`, and the algorithm in the label and
   topology views.
 

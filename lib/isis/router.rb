@@ -378,6 +378,31 @@ module ISIS
       { interface: iface[:name], mode: mode }
     end
 
+    # The interface keys link.attributes changes.
+    LINK_ATTRIBUTE_KEYS = %i[affinity delay te_metric srlg].freeze
+
+    # Interface +name+'s link attributes changed while running
+    # (link.attributes): +changes+ any of affinity, delay, te_metric and
+    # srlg, checked as the file's are; a key given null removes it. The
+    # LSPs go out with the new ASLA and TLV 238, so every algorithm that
+    # reads them computes again. Answers the interface's attributes.
+    def set_link_attributes(name, changes)
+      iface = @config[:interfaces].find { _1[:name] == name.to_s }
+      raise ArgumentError, "no interface #{name}; the interfaces are #{@config[:interfaces].map { _1[:name] }.join(', ')}" unless iface
+
+      changes = Router.symbolize(changes.to_h)
+      unknown = changes.keys - LINK_ATTRIBUTE_KEYS
+      raise ArgumentError, "link.attributes takes #{LINK_ATTRIBUTE_KEYS.join(', ')}, not #{unknown.join(', ')}" unless unknown.empty?
+      raise ArgumentError, "link.attributes needs one of #{LINK_ATTRIBUTE_KEYS.join(', ')}" if changes.empty?
+
+      self.class.link_attributes(iface.merge(changes).compact, iface[:name], @config)
+      changes.each { |k, v| v.nil? ? iface.delete(k) : iface[k] = v }
+      attributes = link_attributes
+      @originators.each_value { _1.link_attributes = attributes }
+      @log.info("link.attributes on #{iface[:name]}: #{iface.slice(*LINK_ATTRIBUTE_KEYS)}")
+      { interface: iface[:name] }.merge(iface.slice(*LINK_ATTRIBUTE_KEYS))
+    end
+
     # Algorithm +algorithm+'s FAD changed while running (policy.flex_algo):
     # +changes+ any of advertise, priority, metric_type, exclude_any,
     # include_any, include_all and exclude_srlg, checked as the file's are.
