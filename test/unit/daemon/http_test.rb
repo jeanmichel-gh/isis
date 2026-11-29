@@ -93,7 +93,7 @@ class TestDaemonHttp < Minitest::Test
 
   def test_the_catalog
     body = get("/api/catalog").last
-    assert_equal ISIS::Fault.names + ISIS::Fault.flex_algo_names, body[:faults].map { _1[:name] }
+    assert_equal ISIS::Fault.names + ISIS::Fault.flex_algo_names + ISIS::Fault.srv6_names, body[:faults].map { _1[:name] }
     assert_equal %w[link], body[:actions]["/api/link.down"]
     assert_equal ISIS::Fault.behaviour_names, body[:behaviours].map { _1[:name] }
   end

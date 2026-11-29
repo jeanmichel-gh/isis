@@ -10,7 +10,7 @@ class TestDocsSimulator < Minitest::Test
 
   # The keys in the table under "### HEADING", or "### Sections".
   def documented(heading)
-    DOC[/^### #{Regexp.escape(heading)}\n(.*?)(?=\n###|\n## |\z)/m, 1].scan(/^\| `([a-z_]+)` \|/).flatten
+    DOC[/^### #{Regexp.escape(heading)}\n(.*?)(?=\n###|\n## |\z)/m, 1].scan(/^\| `([a-z0-9_]+)` \|/).flatten
   end
 
   def check(heading, keys)
@@ -25,6 +25,7 @@ class TestDocsSimulator < Minitest::Test
   def test_prefixes = check("prefixes and externals", T::PREFIX_KEYS)
   def test_links = check("links", T::LINK_KEYS)
   def test_segment_routing = check("segment_routing", T::SR_KEYS)
+  def test_srv6 = check("srv6", T::SRV6_KEYS)
 
   def test_actions
     documented = DOC[/^## Actions\n(.*?)(?=\n## )/m, 1].scan(/^\| `([a-z.]+)` \|/).flatten

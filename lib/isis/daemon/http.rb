@@ -37,10 +37,11 @@ module ISIS
 
       # POST path => [parameters, ->(http, params) { result }]
       ACTIONS = {
-        "/api/fault" => [%w[case router prefix index], ->(h, p) { h.fault(p, plan: false) }],
-        "/api/plan" => [%w[case router prefix index], ->(h, p) { h.fault(p, plan: true) }],
+        "/api/fault" => [%w[case router prefix index locator], ->(h, p) { h.fault(p, plan: false) }],
+        "/api/plan" => [%w[case router prefix index locator], ->(h, p) { h.fault(p, plan: true) }],
         "/api/fault.clear" => [%w[router], ->(h, p) { h.simulator.fault_clear(p["router"]) }],
-        "/api/behave" => [%w[name circuit count down up router start algorithm priority metric_type hold link delay],
+        "/api/behave" => [%w[name circuit count down up router start algorithm priority metric_type hold link delay
+                             interval other],
                           ->(h, p) { h.behave(p) }],
         "/api/behave.stop" => [[], ->(h, _) { h.simulator.behave_stop }],
         "/api/send" => [%w[octets circuit], lambda do |h, p|
@@ -95,7 +96,7 @@ module ISIS
       end
 
       def catalog
-        { faults: (Fault.catalog + Fault.flex_algo_catalog).map { _1.except(:build) }, behaviours: Fault.behaviours,
+        { faults: (Fault.catalog + Fault.flex_algo_catalog + Fault.srv6_catalog).map { _1.except(:build) }, behaviours: Fault.behaviours,
           actions: ACTIONS.transform_values(&:first) }
       end
 
@@ -103,7 +104,7 @@ module ISIS
         name = params.fetch("case") { raise ArgumentError, "fault needs case, one of #{Fault.names.join(', ')}" }
         router = params.fetch("router") { raise ArgumentError, "fault needs router, a simulated system's name" }
         index = params["index"] && Integer(params["index"])
-        @simulator.fault(name, router: router, prefix: params["prefix"], index: index, plan: plan)
+        @simulator.fault(name, router: router, prefix: params["prefix"], index: index, locator: params["locator"], plan: plan)
       end
 
       # A behaviour of the catalog: name, and its own parameters.

@@ -100,7 +100,8 @@ module ISIS
         "router.overload" => :router_overload, "router.attached" => :router_attached,
         "prefixes.withdraw" => :prefixes_withdraw, "prefixes.advertise" => :prefixes_advertise,
         "refresh" => :refresh, "flush" => :flush, "restore" => :restore, "aging" => :aging=,
-        "neighbor.stop" => :neighbor_stop, "neighbor.start" => :neighbor_start
+        "neighbor.stop" => :neighbor_stop, "neighbor.start" => :neighbor_start,
+        "locator.withdraw" => :locator_withdraw, "locator.advertise" => :locator_advertise
       }.freeze
 
       # A simulated system's flex-algo, as Originator asks it: the
@@ -141,6 +142,8 @@ module ISIS
         @behaviour = nil
         @stale = []
         @flex_algos = {}
+        @srv6 = {}
+        @locators_withdrawn = []
         @link_attributes = Hash.new { |h, k| h[k] = {} }
         topology.links.each do |l|
           next unless l.attributes && !l.attributes.empty?
@@ -249,6 +252,16 @@ module ISIS
       def prefixes_withdraw(name, group) = set_group(name, group, withdraw: true)
       def prefixes_advertise(name, group) = set_group(name, group, withdraw: false)
 
+      # Withdraw simulated system +name+'s locator, or advertise it again:
+      # its TLV 27, the locator in TLV 236, its End.X SIDs and TLV 242's
+      # SRv6 sub-TLVs go and come back together, as when a router is
+      # configured without SRv6 and with it again.
+      def locator_withdraw(name) = set_locator(live(name), withdraw: true)
+      def locator_advertise(name) = set_locator(live(name), withdraw: false)
+
+      # Whether +name+'s locator is withdrawn.
+      def locator_withdrawn?(name) = @locators_withdrawn.include?(name)
+
       # Generate every simulated LSP again, at the next sequence.
       def refresh
         raise ArgumentError, "nothing to refresh: the simulated systems are not generated now" unless @generating
@@ -309,9 +322,19 @@ module ISIS
       # take the entry's SRGB as their next hop's; what the simulator
       # forwards is not changed. Answers the entry, the context it was
       # built for, and its TLVs. +plan+ builds and injects nothing.
-      def fault(name, router:, prefix: nil, index: nil, plan: false)
+      #
+      # An SRv6 entry (Fault.srv6_catalog) goes in on a +locator+ of its
+      # own, a /48, fc00:f:N::/48 unless given, N the fault's number: its
+      # TLV 27, the locator in TLV 236, and a TLV 22 entry with an End.X
+      # SID to the system's first neighbour, at that link's metric, after
+      # the system's own TLVs. The system keeps its own Router Capability,
+      # which says it is an SRv6 node; so it needs a locator of its own.
+      def fault(name, router:, prefix: nil, index: nil, locator: nil, plan: false)
         sys = system(router)
         live(router) unless sys.simulator?
+        entry = Fault.entry(name.to_s.to_sym)
+        return srv6_fault(entry, sys, router, locator: locator, plan: plan) if Fault.srv6_names.include?(entry[:name])
+
         sr = sys.simulator? ? @originators[sys.name].values.first.segment_routing : segment_routing(sys)
         raise ArgumentError, "#{router} has no segment routing, so no SR fault applies" unless sr
         if @behaviour && @behaviour[:name] == :srgb_change && @behaviour[:params][:router].to_s == sys.name
@@ -322,16 +345,33 @@ module ISIS
         ctx = { system_id: sys.system_id.to_s, loopback: prefix || "10.255.250.#{n % 250}/32",
                 index: index || size - n, srgb: [first, size], router_id: sr.router_id.to_s,
                 second: "10.255.251.#{n % 250}/32" }
-        entry = Fault.entry(name.to_s.to_sym)
         tlvs = Fault.tlvs(entry[:name], **ctx)
+        inject_fault(entry, sys, router, ctx, tlvs, plan: plan, at: { prefix: ctx[:loopback], index: ctx[:index] })
+      end
+
+      # The SRv6 half of #fault.
+      def srv6_fault(entry, sys, router, locator:, plan:)
+        local = sys.simulator? ? @originators[sys.name].values.first.srv6 : @srv6[sys.name]
+        raise ArgumentError, "#{sys.name} has no SRv6 locator, so no SRv6 fault applies" unless local
+        raise ArgumentError, "#{sys.name}'s locator is withdrawn; advertise it first" if locator_withdrawn?(sys.name)
+
+        n = @faults.size + 1
+        neighbor = @topology.links_of(sys.name).first
+        neighbors = neighbor ? { @topology.system(neighbor.from == sys.name ? neighbor.to : neighbor.from).system_id.to_s => neighbor.metric } : {}
+        ctx = { system_id: sys.system_id.to_s, router_id: local.router_id.to_s, neighbors: neighbors,
+                locator: locator || "fc00:f:#{(n % 0x10000).to_s(16)}::/48" }
+        tlvs = Fault.srv6_tlvs(entry[:name], **ctx).reject { _1.is_a?(Tlv::RouterCapability) }
+        inject_fault(entry, sys, router, ctx, tlvs, plan: plan, at: { locator: ctx[:locator] })
+      end
+
+      def inject_fault(entry, sys, router, ctx, tlvs, plan:, at:)
         answer = { case: entry[:name], router: router, finding: entry[:finding], channel: entry[:channel],
                    expect: entry[:expect], rfc: entry[:rfc], context: ctx.except(:neighbors),
                    tlvs: tlvs.map { |t| { hash: t.to_hash, hex: t.to_shex } } }
         return answer.merge(plan: true) if plan
 
         @originators[sys.name].each_value { |o| o.inject(tlvs, "simulator: fault #{entry[:name]}") }
-        @faults << answer.slice(:case, :router, :finding).merge(prefix: ctx[:loopback], index: ctx[:index],
-                                                                 at: @scheduler.now.round(3))
+        @faults << answer.slice(:case, :router, :finding).merge(at).merge(at: @scheduler.now.round(3))
         event(:fault, "fault #{entry[:name]} in #{router}'s LSPs (#{entry[:finding]})")
         answer
       end
@@ -595,17 +635,93 @@ module ISIS
           links: @topology.links.map { |l| link_state(l) } }
       end
 
+      # +router+'s locator withdrawn for +down+ seconds, then advertised
+      # for +up+, +count+ times; it ends advertised.
+      def behave_locator_flap(p)
+        s = live(p[:router])
+        raise ArgumentError, "#{s.name} has no locator" unless @srv6[s.name]
+        raise ArgumentError, "#{s.name}'s locator is withdrawn; advertise it first" if locator_withdrawn?(s.name)
+
+        count = Integer(p[:count])
+        down = Float(p[:down])
+        up = Float(p[:up])
+        raise ArgumentError, "locator_flap needs a count of 1 or more, and down and up over 0" unless count.positive? && down.positive? && up.positive?
+
+        count.times do |i|
+          t = i * (down + up)
+          @behaviour[:timers] << @scheduler.after(t) { set_locator(s, withdraw: true) }
+          @behaviour[:timers] << @scheduler.after(t + down) do
+            set_locator(s, withdraw: false)
+            finish(:locator_flap) if i == count - 1
+          end
+        end
+        @behaviour[:undo] = -> { set_locator(s, withdraw: false) if locator_withdrawn?(s.name) }
+        { locator: @srv6[s.name].locators.first.prefix, ends_in: ((count * down) + ((count - 1) * up)).round(3) }
+      end
+
+      # +router+'s End.X SIDs take new functions every +interval+ seconds,
+      # +count+ times: each time a new Srv6::Local whose End.X functions
+      # start past every one given so far; one interval after the last, the
+      # first again, and the behaviour ends. The End and End.DT6 SIDs stay.
+      def behave_end_x_change(p)
+        s = live(p[:router])
+        first = @srv6[s.name] or raise ArgumentError, "#{s.name} has no locator"
+        raise ArgumentError, "#{s.name}'s locator is withdrawn; advertise it first" if locator_withdrawn?(s.name)
+
+        count = Integer(p[:count])
+        interval = Float(p[:interval])
+        raise ArgumentError, "end_x_change needs a count of 1 or more, and an interval over 0" unless count.positive? && interval.positive?
+
+        links = [@topology.links_of(s.name).size, 1].max
+        use = lambda do |local, why|
+          @srv6[s.name] = local
+          @originators[s.name].each_value { |o| o.srv6 = local unless locator_withdrawn?(s.name) }
+          event(:srv6, "#{s.name}: End.X SIDs #{why}")
+        end
+        undo = -> { use.call(first, "as they were") unless @srv6[s.name].equal?(first) }
+        count.times do |i|
+          @behaviour[:timers] << @scheduler.after((i + 1) * interval) do
+            f = first.first_end_x + (links * (i + 1))
+            use.call(srv6_local(s, first_end_x: f), "from function #{f}")
+          end
+        end
+        @behaviour[:timers] << @scheduler.after((count + 1) * interval) do
+          @behaviour[:undo] = nil if @behaviour
+          undo.call
+          finish(:end_x_change)
+        end
+        @behaviour[:undo] = undo
+        { locator: first.locators.first.prefix, ends_in: ((count + 1) * interval).round(3) }
+      end
+
+      # +other+ advertises +router+'s locator entries, A clear, and the
+      # locator in TLV 236, beside its own; behave.stop takes them away.
+      def behave_locator_shared(p)
+        s = live(p[:router])
+        o = live(p[:other])
+        raise ArgumentError, "locator_shared needs two systems" if s == o
+
+        local = @srv6[s.name] or raise ArgumentError, "#{s.name} has no locator"
+        raise ArgumentError, "#{o.name} has a fault injected; clear it first" if @originators[o.name].each_value.any? { _1.injected&.any? }
+
+        tlvs = [Tlv::Srv6Locator.new(entries: local.locator_entries), Tlv::Ipv6Reachability.new(local.locator_prefixes)]
+        @originators[o.name].each_value { |x| x.inject(tlvs, "simulator: behaviour locator_shared") }
+        @behaviour[:undo] = -> { @originators[o.name].each_value { |x| x.inject([], "simulator: locator_shared stopped") } }
+        { locator: local.locators.first.prefix, also_from: o.name }
+      end
+
       private
 
       def build_originators(sys)
         sr = segment_routing(sys)
+        srv6 = @srv6[sys.name] = srv6_local(sys)
         @flex_algos[sys.name] = FlexAlgo.new(sys.flex) if sr && sys.flex && !sys.flex.empty?
         (sys.levels & levels).to_h do |level|
           v4, v6 = sys.prefixes.partition { |p| IPAddr.new(p.prefix).ipv4? }
           lo = sys.loopback && IPAddr.new(sys.loopback)
           o = Originator.new(
             system_id: sys.system_id, database: @router.databases[level], scheduler: @scheduler, log: @log,
-            areas: sys.areas, protocols: v6.empty? && sys.externals.none? { |p| p.prefix.include?(":") } ? %i[ipv4] : %i[ipv4 ipv6],
+            areas: sys.areas, protocols: v6.empty? && !srv6 && sys.externals.none? { |p| p.prefix.include?(":") } ? %i[ipv4] : %i[ipv4 ipv6],
             hostname: sys.hostname,
             ip_addresses: lo&.ipv4? ? [lo.to_s] : [], ipv6_addresses: lo&.ipv6? ? [lo.to_s] : [],
             prefixes: v4.map(&:to_h), ipv6_prefixes: v6.map(&:to_h), external_prefixes: sys.externals.map(&:to_h),
@@ -615,7 +731,7 @@ module ISIS
             level1_database: level == 2 && levels.include?(1) ? @router.databases[1] : nil,
             overload: sys.overload ? true : false, lifetime: @topology.lsp_lifetime,
             refresh_interval: refresh_interval, segment_routing: sr,
-            link_attributes: @link_attributes[sys.name], flex_algo: @flex_algos[sys.name]
+            link_attributes: @link_attributes[sys.name], flex_algo: @flex_algos[sys.name], srv6: srv6
           )
           o.attached = true if level == 1 && sys.attached
           o.attach(Flooder.new(@router.databases[level]))
@@ -633,6 +749,17 @@ module ISIS
         return nil unless lo&.ipv4?
 
         SegmentRouting.new(router_id: lo.to_s, srgb: sys.srgb || sr[:srgb], srlb: sr[:srlb])
+      end
+
+      # A simulated system's Srv6::Local, shared by its levels: with the
+      # file's srv6, its locator, the topology's (Sim::Topology), and its
+      # IPv4 loopback as TLV 242's Router ID. Nil otherwise. +first_end_x+
+      # as Local takes it.
+      def srv6_local(sys, first_end_x: Srv6::Local::FIRST_END_X)
+        return nil unless @topology.srv6 && sys.locator
+
+        locator = Srv6::Local.locator({ name: "main", prefix: sys.locator, structure: @topology.srv6[:structure] }, 0)
+        Srv6::Local.new(locators: [locator], router_id: sys.loopback.split("/").first, first_end_x: first_end_x)
       end
 
       # Refreshed before the lifetime runs out (7.3.16.3): the usual
@@ -723,6 +850,15 @@ module ISIS
         s
       end
 
+      def set_locator(s, withdraw:)
+        local = @srv6[s.name] or raise ArgumentError, "#{s.name} has no locator: the file needs srv6 and an IPv4 loopback"
+
+        withdraw ? (@locators_withdrawn << s.name unless locator_withdrawn?(s.name)) : @locators_withdrawn.delete(s.name)
+        @originators[s.name].each_value { |o| o.srv6 = withdraw ? nil : local }
+        event(:srv6, "#{s.name}: locator #{local.locators.first.prefix} #{withdraw ? 'withdrawn' : 'advertised'}")
+        s
+      end
+
       def each_interface(name, &block)
         list = name ? [@router.interface(name.to_s) || raise(ArgumentError, "no interface #{name}")] : @router.interfaces
         list.each { |i| i.each_circuit(&block) }
@@ -733,7 +869,7 @@ module ISIS
         { name: s.name, system_id: s.system_id, hostname: s.hostname, simulator: s.simulator?, levels: s.levels,
           overload: s.overload ? true : false, attached: s.attached ? true : false,
           prefixes: s.prefixes.size, externals: s.externals.size, groups: (s.prefixes + s.externals).map(&:group).uniq,
-          withdrawn: @withdrawn[s.name].dup, lsps: lsps }.merge(flex_state(s))
+          withdrawn: @withdrawn[s.name].dup, lsps: lsps }.merge(flex_state(s)).merge(srv6_state(s))
       end
 
       # A system's flex-algo, when it has one: the algorithms it lists, and
@@ -741,6 +877,13 @@ module ISIS
       def flex_state(s)
         f = @flex_algos[s.name] or return {}
         { algorithms: f.participating, algorithms_withdrawn: f.withdrawn.dup }
+      end
+
+      # A system's SRv6, when it has a locator: the locator, and whether it
+      # is withdrawn (locator.withdraw, or locator_flap while down).
+      def srv6_state(s)
+        local = @srv6[s.name] or return {}
+        { locator: local.locators.first.prefix, locator_withdrawn: locator_withdrawn?(s.name) }
       end
 
       def link_state(l)

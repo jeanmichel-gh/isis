@@ -73,11 +73,13 @@ module ISIS
       DECAP_FUNCTION = 1
       FIRST_END_X = 2
 
-      attr_reader :locators, :interface, :decap, :receive_policy, :router_id
+      attr_reader :locators, :interface, :decap, :receive_policy, :router_id, :first_end_x
 
       # +locators+ is a list of Locator. +no_end_x+ lists circuit names
-      # whose adjacencies get no End.X SID.
-      def initialize(locators:, router_id:, interface: INTERFACE, decap: true, receive_policy: :rfc, no_end_x: [])
+      # whose adjacencies get no End.X SID. +first_end_x+ is the first
+      # function an End.X SID takes; the simulator's end_x_change moves it.
+      def initialize(locators:, router_id:, interface: INTERFACE, decap: true, receive_policy: :rfc, no_end_x: [],
+                     first_end_x: FIRST_END_X)
         raise ArgumentError, "srv6 needs a locator" if locators.empty?
 
         @locators = locators
@@ -86,6 +88,7 @@ module ISIS
         @decap = decap
         @receive_policy = Validation.policy(receive_policy)
         @no_end_x = no_end_x.map(&:to_s)
+        @first_end_x = first_end_x
         @functions = Hash.new { |h, k| h[k] = {} }
       end
 
@@ -318,7 +321,7 @@ module ISIS
         given = @functions[locator.name]
         given[key] ||= begin
           used = given.values
-          f = (FIRST_END_X...(1 << locator.function)).find { !used.include?(_1) }
+          f = (@first_end_x...(1 << locator.function)).find { !used.include?(_1) }
           raise Error, "locator #{locator.name}: its #{locator.function} function bits are used up" unless f
 
           f

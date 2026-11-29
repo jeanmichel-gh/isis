@@ -99,7 +99,8 @@ module ISIS
         "router.overload" => %w[router on], "router.attached" => %w[router on],
         "prefixes.withdraw" => %w[router prefix], "prefixes.advertise" => %w[router prefix],
         "refresh" => [], "flush" => [], "restore" => [], "aging" => %w[on],
-        "neighbor.stop" => %w[circuit], "neighbor.start" => %w[circuit]
+        "neighbor.stop" => %w[circuit], "neighbor.start" => %w[circuit],
+        "locator.withdraw" => %w[router], "locator.advertise" => %w[router]
       }.freeze
 
       SIM_METHODS = {
@@ -128,6 +129,7 @@ module ISIS
         when /\Aprefixes\./ then sim.public_send(method, need.call("router"), need.call("prefix"))
         when "aging" then sim.aging = need.call("on") == true
         when /\Aneighbor\./ then sim.public_send(method, circuit: p["circuit"])
+        when /\Alocator\./ then sim.public_send(method, need.call("router"))
         else sim.public_send(method)
         end
         { action: action, state: sim.state.slice(:generating, :aging) }

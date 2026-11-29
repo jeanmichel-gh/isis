@@ -268,4 +268,40 @@ class TestSimTopology < Minitest::Test
     assert_equal t.systems.map { [_1.sid, _1.srgb, _1.loopback, _1.prefixes.map(&:to_h)] },
                  again.systems.map { [_1.sid, _1.srgb, _1.loopback, _1.prefixes.map(&:to_h)] }
   end
+
+  # With srv6, each system with an IPv4 loopback gets block:N::/48, N
+  # the System ID's last group; one without gets none; a router's own
+  # locator stands; to_h writes them, so the file reads again the same.
+  def test_srv6_locators
+    t = grid("srv6" => {}, "grid" => { "columns" => 2, "rows" => 1, "system_id_base" => "0000.0001.0000",
+                                       "loopbacks" => "10.200.0.0/24" },
+             "routers" => [{ "name" => "r1c2", "locator" => "fc00:0:aa::/48" },
+                           { "name" => "v6", "system_id" => "0000.0000.0003", "loopback" => "2001:db8::3" }])
+    assert_equal({ block: "fc00::/32", structure: { block: 32, node: 16, function: 16, argument: 0 } }, t.srv6)
+    assert_equal [["r1c1", "fc00:0:101::/48"], ["r1c2", "fc00:0:aa::/48"], ["v6", nil]], t.systems.map { [_1.name, _1.locator] }
+    again = ISIS::Sim::Topology.from_hash(t.to_h)
+    assert_equal [t.srv6, t.systems.map(&:locator)], [again.srv6, again.systems.map(&:locator)]
+    assert_nil grid.srv6
+    assert_equal [nil], grid.systems.map(&:locator).uniq
+    t = grid("srv6" => { "block" => "fd00:1::/40", "structure" => { "block" => 40, "node" => 24, "function" => 16 } })
+    assert_equal "fd00:1:0:101::/64", t.system("r1c1").locator
+  end
+
+  def test_srv6_refusals
+    base = { "simulator" => SIM, "links" => [{ "from" => "s1", "to" => "a" }],
+             "routers" => [{ "name" => "a", "system_id" => "0000.0000.0001", "loopback" => "10.1.1.1" }] }
+    router = ->(more) { base.merge("routers" => [base["routers"].first.merge(more)]) }
+    assert_match(/a.locator: needs an srv6 section/, refused(router.({ "locator" => "fc00:0:1::/48" })))
+    assert_match(/srv6.block: fc00::\/16 is \/16, the structure's block 32/, refused(base.merge("srv6" => { "block" => "fc00::/16" })))
+    assert_match(/srv6: unknown key size/, refused(base.merge("srv6" => { "size" => 1 })))
+    assert_match(/a.locator: .*block 32 and node 16 are 48 bits, the locator \/56/,
+                 refused(router.({ "locator" => "fc00:0:1::/56" }).merge("srv6" => {})))
+    two = base.merge("srv6" => {}, "routers" => base["routers"] + [{ "name" => "b", "system_id" => "0000.0000.0002",
+                                                                    "loopback" => "10.1.1.2", "locator" => "fc00:0:1::/48" }],
+                     "links" => base["links"] + [{ "from" => "a", "to" => "b" }])
+    assert_match(/b.locator: fc00:0:1::\/48 overlaps a's fc00:0:1::\/48/, refused(two))
+    v6 = base.merge("srv6" => {}, "routers" => [{ "name" => "a", "system_id" => "0000.0000.0001", "loopback" => "2001:db8::1",
+                                                   "locator" => "fc00:0:1::/48" }])
+    assert_match(/a.locator: needs an IPv4 loopback/, refused(v6))
+  end
 end
