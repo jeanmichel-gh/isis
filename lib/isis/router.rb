@@ -117,6 +117,15 @@ module ISIS
     # What ti_lfa takes.
     TI_LFA = %w[link node].freeze
 
+    # How often, in seconds, the router reads each interface's IPv6
+    # link-local addresses from the host again. The kernel assigns one
+    # only once duplicate address detection is done, 1 to 2 s after a link
+    # comes up, so an isisd started before that read none at start, and
+    # its hellos carried no TLV 232 for the whole run (found in SRv6 step
+    # 5, #156). Our choice: under the default hello interval, and a read of
+    # /proc/net/if_inet6 per interface costs nothing at that rate.
+    LINK_LOCAL_INTERVAL = 2
+
     # One configured interface: its transport and its circuits, one per
     # level on a broadcast interface, the same one for every level on a
     # point to point one.
@@ -279,6 +288,7 @@ module ISIS
       @interfaces.each { |i| i.each_circuit(&:start) }
       @decisions.each_value(&:start)
       @redistributions.each(&:start)
+      link_local_timer
       self
     end
 
@@ -286,6 +296,8 @@ module ISIS
       return self unless @started
 
       @started = false
+      @link_local_timer&.cancel
+      @link_local_timer = nil
       @interfaces.each { |i| i.each_circuit(&:stop) }
       @originators.each_value(&:stop)
       @redistributions.each(&:stop)
@@ -293,6 +305,28 @@ module ISIS
       @adapters.each_value { |a| a.flush; a.close }
       @bfd&.close
       self
+    end
+
+    # Read each interface's IPv6 link-local addresses from the host again,
+    # and give its circuits any that changed, so their next hello carries
+    # them in TLV 232 (RFC 5308 section 3). A neighbour runs SPF again when
+    # an Up neighbour's TLV 232 changes, and has an IPv6 next hop through
+    # this system from then on. Only with IPv6, and only on a host that
+    # can say (Host#link_local). Returns the interfaces that changed.
+    def refresh_link_locals
+      return [] unless protocols.include?(:ipv6) && @host.respond_to?(:link_local)
+
+      @interfaces.filter_map do |i|
+        now = Array(@host.link_local(i.name))
+        before = i.circuits.values.first.ipv6_addresses
+        next if now == before
+
+        @log.info("IPv6 link-local addresses on #{i.name} are now #{now.empty? ? 'none' : now.join(', ')}, " \
+                  "were #{before.empty? ? 'none' : before.join(', ')}: the next hello carries them in TLV 232",
+                  circuit: i.name)
+        i.each_circuit { |c| c.ipv6_addresses = now }
+        i.name
+      end
     end
 
     # One turn of the loop: run what is due, then read frames for at most
@@ -371,6 +405,16 @@ module ISIS
     private
 
     def protocols = @config.fetch(:ipv6, false) ? %i[ipv4 ipv6] : %i[ipv4]
+
+    # Every LINK_LOCAL_INTERVAL on the scheduler, refresh_link_locals.
+    def link_local_timer
+      return unless protocols.include?(:ipv6) && @host.respond_to?(:link_local) && !@interfaces.empty?
+
+      @link_local_timer = @scheduler.after(LINK_LOCAL_INTERVAL) do
+        refresh_link_locals
+        link_local_timer if @started
+      end
+    end
 
     def build
       @databases = {}

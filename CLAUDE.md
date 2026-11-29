@@ -1766,7 +1766,7 @@ it out.
 Record status here as it moves, because a plan that lives only in a chat
 is lost when the chat is.
 
-**Status by gate, measured 2026-11-21.** Update this table in the pull
+**Status by gate, measured 2026-11-29.** Update this table in the pull
 request that moves a gate. The paragraph after it has the detail.
 
 | Phase | Gate | Status |
@@ -1780,11 +1780,12 @@ request that moves a gate. The paragraph after it has the detail.
 | | 4 routes installed | Done, FRR 8.4.4, 2026-11-01 |
 | 3, enhanced router | 1 policy | Done, FRR 8.4.4, 2026-11-02 |
 | | 2 failure handling (BFD, RFC 8706) | BFD built, FRR 10.2.1 then 10.7.1, 2026-11-21; RFC 8706 not started |
-| | 3 topologies and TE | Not started; TLV 22 sub-TLVs 6 and 8 only, 2026-11-15 |
-| 4, modern platform | SR-MPLS, SRv6, Flex-Algo, fast reroute | SR-MPLS designed and approved 2026-11-16 (`docs/design/sr-mpls.md`); its codec built 2026-11-16 (PR 1 of 5), against an FRR 10.2.1 LSP; origination built the same day (PR 2), FRR 10.2.1 reading isis4r's SRGB, Prefix-SID and Adj-SIDs; the label table and its API too (PR 3), agreeing with FRR's on a four-router line; and forwarding (PR 4), traffic crossing FRR and isis4r on labels in `routescope/labs/isis4r-sr`. And the simulator (PR 5): a simulated grid advertises SIDs and SRGBs, which FRR reads. SR-MPLS's five pull requests are done. SRv6 designed and approved 2026-11-25 (`docs/design/srv6.md`, #135): step 1, the codec, built 2026-11-28 (#152; TLV 27, the SID, capability, MSD and Prefix Attribute Flags sub-TLVs, `ISIS::Srv6::BEHAVIORS`, against two FRR 10.7.1 LSPs, uSID and not); step 2, configuration and origination, built 2026-11-28 (#153), FRR 10.7.1 listing isisd as an SRv6 node and decoding its SIDs; step 3, reading and the calculation, built 2026-11-28 (#154; `Spf::Srv6`, the twelve SRv6 findings, locator routes, `show.srv6`), each side routing to the other's locator with FRR 10.5.1; step 4, forwarding, built 2026-11-28 (#155; `Forwarding::Srv6Table`, seg6local End, End.X and End.DT6 on `sr0`, the MSDs measured and sent), traffic with a SID list crossing FRR 10.5.1 and isisd both ways; step 5, TI-LFA over SRv6, built 2026-11-28 (`Spf::Srv6Backups`, `encap seg6` backups, a local route per own address for End.DT6), the kernel taking the backup on carrier loss with isisd stopped, 0 to 0.5 s lost in ten runs; steps 6 to 9 not started. Flex-Algo designed and approved 2026-11-25 (`docs/design/flex-algo.md`, steps 1 to 8): step 1, the link attribute codec, built (#136); step 2, the attributes sent and read, built (#138); step 3, the FAD and FAPM codec and their findings, built (#140); step 4, selection and participation, built (#141); step 5, the calculation and labels per algorithm, built (#142); step 6, TI-LFA per algorithm, built (#143); step 7a, the injector's keys and behaviours, built (#144); 7b, the interop and the topologies in the fault matrix against FRR 10.5.1, built (#145); 7c, the codec entries in the fault matrix, built (#146); step 8, the `isis4r-flexalgo` lab, built (#147) |
+| | 3 topologies and TE | Not started; TLV 22 has flex-algo's link attributes (sub-TLVs 3, 4, 12 to 14, 16, 18, 33 and 34), but no TE bandwidth and no multi topology, 2026-11-29 |
+| 4, modern platform | SR-MPLS, SRv6, Flex-Algo, fast reroute | SR-MPLS designed and approved 2026-11-16 (`docs/design/sr-mpls.md`); its codec built 2026-11-16 (PR 1 of 5), against an FRR 10.2.1 LSP; origination built the same day (PR 2), FRR 10.2.1 reading isis4r's SRGB, Prefix-SID and Adj-SIDs; the label table and its API too (PR 3), agreeing with FRR's on a four-router line; and forwarding (PR 4), traffic crossing FRR and isis4r on labels in `routescope/labs/isis4r-sr`. And the simulator (PR 5): a simulated grid advertises SIDs and SRGBs, which FRR reads. SR-MPLS's five pull requests are done. SRv6 designed and approved 2026-11-25 (`docs/design/srv6.md`, #135): step 1, the codec, built 2026-11-28 (#152; TLV 27, the SID, capability, MSD and Prefix Attribute Flags sub-TLVs, `ISIS::Srv6::BEHAVIORS`, against two FRR 10.7.1 LSPs, uSID and not); step 2, configuration and origination, built 2026-11-28 (#153), FRR 10.7.1 listing isisd as an SRv6 node and decoding its SIDs; step 3, reading and the calculation, built 2026-11-28 (#154; `Spf::Srv6`, the twelve SRv6 findings, locator routes, `show.srv6`), each side routing to the other's locator with FRR 10.5.1; step 4, forwarding, built 2026-11-28 (#155; `Forwarding::Srv6Table`, seg6local End, End.X and End.DT6 on `sr0`, the MSDs measured and sent), traffic with a SID list crossing FRR 10.5.1 and isisd both ways; step 5, TI-LFA over SRv6, built 2026-11-28 (#156; `Spf::Srv6Backups`, `encap seg6` backups, a local route per own address for End.DT6), the kernel taking the backup on carrier loss with isisd stopped, 0 to 0.5 s lost in ten runs; steps 6 to 9 not started. Flex-Algo designed and approved 2026-11-25 (`docs/design/flex-algo.md`, steps 1 to 8): step 1, the link attribute codec, built (#136); step 2, the attributes sent and read, built (#138); step 3, the FAD and FAPM codec and their findings, built (#140); step 4, selection and participation, built (#141); step 5, the calculation and labels per algorithm, built (#142); step 6, TI-LFA per algorithm, built (#143); step 7a, the injector's keys and behaviours, built (#144); 7b, the interop and the topologies in the fault matrix against FRR 10.5.1, built (#145); 7c, the codec entries in the fault matrix, built (#146); step 8, the `isis4r-flexalgo` lab, built (#147); isisd names the FAPM and Prefix-SID findings (#148) |
 
 Not started was measured by searching `lib/` and `exe/`: nothing for
-RFC 8706, multi topology, TLVs 222 or 229, or TE.
+RFC 8706, multi topology, TLVs 222 or 229, or TE beyond the link
+attributes flex-algo uses.
 
 **BFD, 2026-11-21** (routescope `docs/design/bfd-clients.md`, step 6b).
 `bfd: true` on an interface gives its circuits the `Bfd` mechanism, which
@@ -1849,6 +1850,17 @@ fits and goes on next time from the next LSP (7.3.15.4). Before, one
 oversized CSNP made isis4r-sim exit with `Errno::EMSGSIZE` on a 1500 octet
 link; measured against FRR 10.5.1 with 326 LSPs
 (`test/interop/frr_sim_test.rb`).
+
+**Done in the core, 2026-11-28:** link-local addresses that come after
+start. isisd read each interface's IPv6 link-locals once, at start, so
+one started before DAD had assigned them sent no TLV 232 for the whole
+run, and its neighbours had no IPv6 next hop through it (found in SRv6
+step 5, #156; fixed in #157). `Router#refresh_link_locals` now reads
+them from the host again every `Router::LINK_LOCAL_INTERVAL` (2 s) on
+the scheduler, logs a change at info and gives it to the circuits,
+whose next hello carries it. A neighbour's route is then replaced, since its adjacencies carry
+the address. A route the adapter refused for any other reason is still
+not retried until it changes (`Spf::Decision#install`).
 
 **Left around it:**
 
@@ -2419,10 +2431,10 @@ daemon (`test/interop/kernel_backup_test.rb`). Step 2c, the switch on a
 failure carrier does not show, is measured first. Step 3:
 `ti_lfa: node`, node protection with link fallback. Step 5b:
 `policy.ti_lfa`, the mode changed while isisd runs.
-Step 6e3: `routescope/labs/isis4r-tilfa`, six isisd and one FRR
-10.7.1 in a ring with a chord and an isis4r-sim, and four scenarios
-that check the repairs, a failover, the catalog's SR entries and its
-behaviours (`docs/ti-lfa.md`, "In a lab").
+Step 6e3 (#133, s1's wait for eth1 in #149):
+`routescope/labs/isis4r-tilfa`, six isisd and one FRR 10.7.1 in a
+ring with a chord and an isis4r-sim, and four scenarios that check
+the repairs, a failover, the catalog's SR entries and its behaviours (`docs/ti-lfa.md`, "In a lab").
 
 Testing: unusual extension combinations, compatibility and scale, and
 experimental mechanisms exercised on request. "Up to date" is a maintained

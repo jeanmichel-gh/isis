@@ -14,7 +14,7 @@ other's locator, and isisd reads FRR's SIDs ("Step 3's gate"). Step 4,
 forwarding, is built (#155, 2026-11-28): isisd's End, End.X and End.DT6 SIDs
 are seg6local routes, its MSDs measured and sent, and traffic with a
 SID list crosses FRR and isisd both ways ("Step 4's gate"). Step 5,
-TI-LFA over SRv6, is built (2026-11-28): `Spf::Srv6Backups` and the
+TI-LFA over SRv6, is built (#156, 2026-11-28): `Spf::Srv6Backups` and the
 `encap seg6` backups in the kernel, which takes one on carrier loss with
 isisd stopped ("Step 5's gate"). Steps 6 to 9 are not started.
 

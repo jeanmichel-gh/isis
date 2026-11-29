@@ -830,11 +830,14 @@ As built in step 8 (measured on ospflab, 2026-11-27):
   election scenario can lower f1's through vtysh and see 129 go over
   the top.
 - Its five scenarios read label tables only (`mpls_label`): routescope
-  has no condition yet for the FAD a router elects, no `policy.flex_algo`
+  had no condition then for the FAD a router elects, no `policy.flex_algo`
   step, and its `sim:` step drops the behaviours' `algorithm`,
   `priority`, `metric_type`, `hold` and `delay`, so they run with their
   defaults. No packet is sent on an algorithm's label: no scenario step
-  sends a chosen label stack. These wait for routescope's specification.
+  sends a chosen label stack. Since then routescope has the `flex_algo`
+  condition (routescope #368) and the `isis: policy.flex_algo` step
+  (routescope #379). The `sim:` step still drops those keys (measured
+  2026-11-29), and no step sends a label stack.
 - The catalog's link entries are not run here: s1's extra link goes
   toward a system that does not report it back, so the two-way check
   drops it. The fault matrix covers them (step 7c).
