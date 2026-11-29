@@ -138,6 +138,13 @@ module ISIS
         end
       end
 
+      # The same graph with other SIDs: an SRv6 repair's End SIDs for
+      # +node_sids+ and End.X SIDs for +adj_sids+ (Spf::Srv6Backups).
+      def with_sids(node_sids:, adj_sids:)
+        links = @edges.flat_map { |from, tos| tos.map { |to, m| [[from, to], m] } }.to_h
+        self.class.new(links, overloaded: @overloaded, node_sids: node_sids, adj_sids: adj_sids, pseudonodes: @pseudonodes)
+      end
+
       def nodes
         (@edges.keys + @edges.values.flat_map(&:keys)).uniq
       end

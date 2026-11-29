@@ -54,6 +54,9 @@ module ISIS
       attr_accessor :ti_lfa
       # The last run's Spf::Backups, or nil.
       attr_reader :backups
+      # With srv6 and ti_lfa, the IPv6 routes' backups over SRv6
+      # (Spf::Srv6Backups); the MPLS ones are then the IPv4 routes'.
+      attr_reader :srv6_backups
       # This level's Spf::FlexAlgo, or nil: each run selects again, before
       # the routes, so a change of taking part regenerates the LSP.
       attr_accessor :flex_algo
@@ -93,6 +96,7 @@ module ISIS
         @labels = nil
         @ti_lfa = {}
         @backups = nil
+        @srv6_backups = nil
         @flex_algo = nil
         @flex_routes = {}
         @flex_labels = {}
@@ -168,7 +172,7 @@ module ISIS
         set_attached(calc.reaches_other_area?, why) if level == 2 && @attached_flag
         @flex_algo&.update(why)
         old_labels = @labels
-        old_backups = @backups
+        old_backups = [@backups, @srv6_backups]
         label(calc) if @segment_routing
         build_srv6(calc) if @srv6
         flex(why) if @segment_routing && @flex_algo
@@ -178,6 +182,11 @@ module ISIS
           protect
         else
           @backups = nil
+        end
+        if @srv6 && @ti_lfa.any?
+          protect_srv6
+        else
+          @srv6_backups = nil
         end
         @leak.update(@routes) if level == 2 && @leak
         @summary.update(@routes) if level == 1 && @summary
@@ -334,7 +343,8 @@ module ISIS
       # left unprotected is logged once, when it first appears.
       def protect
         before = summary_text(@backups)
-        @backups = Backups.new(database: @database, system_id: @system_id, routes: @routes, labels: @labels,
+        routes = @srv6 ? @routes.reject { |_, r| r.family == :ipv6 } : @routes
+        @backups = Backups.new(database: @database, system_id: @system_id, routes: routes, labels: @labels,
                                adjacencies: @circuits.flat_map(&:spf_adjacencies), interfaces: @ti_lfa,
                                clock: @scheduler).compute
         text = summary_text(@backups)
@@ -342,6 +352,21 @@ module ISIS
 
         @log.info("Level #{level} TI-LFA: #{text}, #{@backups.trees} trees (RFC 9855)",
                   kind: :ti_lfa, level: level, trees: @backups.trees)
+      end
+
+      # TI-LFA over SRv6 for the IPv6 routes (docs/design/srv6.md, "TI-LFA
+      # over SRv6"), logged as the MPLS backups are.
+      def protect_srv6
+        before = summary_text(@srv6_backups)
+        @srv6_backups = Srv6Backups.new(srv6: @srv6_table, database: @database, system_id: @system_id,
+                                        routes: @routes.select { |_, r| r.family == :ipv6 },
+                                        adjacencies: @circuits.flat_map(&:spf_adjacencies), interfaces: @ti_lfa,
+                                        clock: @scheduler).compute
+        text = summary_text(@srv6_backups)
+        return if text == before
+
+        @log.info("Level #{level} TI-LFA over SRv6: #{text}, #{@srv6_backups.trees} trees (RFC 9855 section 7.2)",
+                  kind: :ti_lfa, level: level, trees: @srv6_backups.trees, data_plane: :srv6)
       end
 
       def summary_text(backups)
@@ -382,7 +407,9 @@ module ISIS
 
         labels = [old_labels&.out_labels, @labels&.out_labels]
         Forwarding.operations(before, after, level: level, labels: labels).each { |op| @forwarding.apply(op) }
-        Forwarding.backup_operations(old_backups&.routes, @backups&.routes, level: level).each { |op| @forwarding.apply(op) }
+        was = Array(old_backups).compact.map(&:routes).reduce({}, :merge)
+        now = [@backups, @srv6_backups].compact.map(&:routes).reduce({}, :merge)
+        Forwarding.backup_operations(was, now, level: level).each { |op| @forwarding.apply(op) }
       end
 
       def report(before, after, why)

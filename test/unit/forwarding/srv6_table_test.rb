@@ -12,7 +12,7 @@ class TestForwardingSrv6Table < Minitest::Test
 
     def apply(op)
       super
-      !Array(refuse).include?(op.sid.sid)
+      !(op.respond_to?(:sid) && Array(refuse).include?(op.sid.sid))
     end
   end
 
@@ -81,5 +81,15 @@ class TestForwardingSrv6Table < Minitest::Test
     @adapter.refuse = nil
     @table.update(1, node)
     assert_equal :installed, @table.state("fc00:0:1::")
+  end
+
+  # This system's own addresses go in once, as local routes, at the first
+  # update, so End.DT6 delivers to them.
+  def test_local_routes
+    table = ISIS::Forwarding::Srv6Table.new(adapter: @adapter, log: @log, device: "sr0", local: %w[2001:db8:ff::1])
+    table.update(1, [])
+    table.update(1, [])
+    assert_equal [[:install, "2001:db8:ff::1"]],
+                 @adapter.operations.grep(ISIS::Forwarding::LocalOperation).map { [_1.kind, _1.address] }
   end
 end

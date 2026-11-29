@@ -39,7 +39,15 @@ class TopologyLab
   # the PLR's "toH" at 10.9.0.1, with a default route through the PLR.
   # +forwarding+ has the PLR's isisd install its routes, label routes and
   # backups in the kernel, the PLR forward IPv4 and take labels from H.
-  def initialize(prefix, name, plr: :isisd, sender: false, forwarding: false)
+  #
+  # +srv6+ makes it an SRv6 lab, isisd everywhere and no SR-MPLS
+  # (docs/design/srv6.md, step 5): system N also has 2001:db8:ff::N/128
+  # on lo, advertised, the locator fc00:0:N::/48 (32, 16, 16) with its End
+  # and End.DT6 SIDs, sr0 for them, and IPv6 forwarding; every isisd
+  # installs its routes and SIDs, since a repair crosses the others'
+  # SIDs. H is 2001:db8:9::2 on the PLR's 2001:db8:9::1.
+  def initialize(prefix, name, plr: :isisd, sender: false, forwarding: false, srv6: false)
+    @srv6 = srv6
     @prefix = prefix
     @entry = ISIS::Fault.topology(name)
     @systems = ISIS::Fault.topology_systems(name)
@@ -83,8 +91,10 @@ class TopologyLab
       sh "ip -n #{ns(b)} link set to#{a} up"
     end
     @systems.each { |s| sh "ip -n #{ns(s)} addr add 10.255.0.#{number(s)}/32 dev lo" }
+    prepare_srv6 if @srv6
     link_sender if @sender
     prepare_forwarding if @forwarding
+    wait_for_link_locals if @srv6
     @systems.each { |s| s == plr && @plr_kind == :frr ? start_frr(s) : start_isisd(s) }
     self
   end
@@ -319,6 +329,9 @@ class TopologyLab
 
   def destination_prefix = "10.255.0.#{number(@entry[:destination])}/32"
 
+  # System N's IPv6 loopback in an SRv6 lab.
+  def loopback6(name) = "2001:db8:ff::#{number(name)}"
+
   # The PLR's route to the destination: isisd's show.routes row, or
   # FRR's backup from "show isis route backup json" with its route.
   def plr_route
@@ -422,12 +435,46 @@ class TopologyLab
     sh "ip -n #{sender_ns} link set lo up"
     sh "ip -n #{sender_ns} link set toS up"
     sh "ip -n #{sender_ns} route add default via 10.9.0.1"
+    return unless @srv6
+
+    sh "ip -n #{ns(plr)} -6 addr add 2001:db8:9::1/64 dev toH nodad"
+    sh "ip -n #{sender_ns} -6 addr add 2001:db8:9::2/64 dev toS nodad"
+    sh "ip -n #{sender_ns} -6 route add default via 2001:db8:9::1"
+  end
+
+  # isisd reads its interfaces' link-local addresses when it starts, and
+  # sends them in its hellos' TLV 232; one started before the kernel gave
+  # them (DAD, a second or two) sends none, and its neighbours have no
+  # IPv6 next hop through it. So wait until every interface has one,
+  # past DAD, as FrrLab does.
+  def wait_for_link_locals
+    ready = lambda do
+      @systems.all? do |s|
+        interfaces(s).all? do |iface, *|
+          out = `ip -n #{ns(s)} -6 addr show dev #{iface} scope link`
+          out.include?("fe80:") && !out.include?("tentative")
+        end
+      end
+    end
+    raise "no link-local address on every interface" unless wait_for(20) { ready.call }
+  end
+
+  def prepare_srv6
+    @systems.each do |s|
+      n = ns(s)
+      sh "ip -n #{n} -6 addr add #{loopback6(s)}/128 dev lo"
+      sh "ip -n #{n} link add sr0 type dummy"
+      sh "ip -n #{n} link set sr0 up"
+      sh "ip netns exec #{n} sysctl -qw net.ipv6.conf.all.forwarding=1"
+    end
   end
 
   # The PLR's kernel: a label table that holds every SRGB of the entry
   # (isisd checks it, Router::Host#mpls), IPv4 forwarding, and labels
   # taken from H, whose link isisd does not run on.
   def prepare_forwarding
+    return if @srv6
+
     n = ns(plr)
     sh "ip netns exec #{n} sysctl -qw net.mpls.platform_labels=100000"
     sh "ip netns exec #{n} sysctl -qw net.ipv4.ip_forward=1"
@@ -444,6 +491,8 @@ class TopologyLab
   # The isisd file of +name+, as a Hash.
   def isisd_config(name)
     failure_kind, neighbor = @entry[:failure]
+    return srv6_config(name) if @srv6
+
     {
       "system_id" => system_id(name), "hostname" => name, "areas" => ["49.0001"], "level" => 1,
       "metric_style" => "wide", "minimum_lsp_interval" => 1, "forwarding" => @forwarding && name == plr,
@@ -456,6 +505,21 @@ class TopologyLab
         name == plr && peer == neighbor ? i.merge("ti_lfa" => failure_kind.to_s) : i
       end
     }
+  end
+
+  # An SRv6 lab's isisd file: the IPv4 file without SR-MPLS, IPv6, the
+  # loopback, the locator, and forwarding everywhere.
+  def srv6_config(name)
+    @srv6 = false
+    base = isisd_config(name)
+    @srv6 = true
+    base.except("segment_routing").merge(
+      "forwarding" => true, "ipv6" => true, "router_id" => "10.255.0.#{number(name)}",
+      "prefixes" => [{ "prefix" => "10.255.0.#{number(name)}/32", "metric" => 0 }],
+      "ipv6_prefixes" => [{ "prefix" => "#{loopback6(name)}/128", "metric" => 0 }],
+      "srv6" => { "locators" => [{ "name" => "main", "prefix" => format("fc00:0:%x::/48", number(name)),
+                                   "structure" => { "block" => 32, "node" => 16, "function" => 16 } }] }
+    )
   end
 
   # FRR 10.5.1 as the PLR: isisd and zebra, TI-LFA on the failure's

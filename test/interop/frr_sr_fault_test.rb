@@ -96,10 +96,23 @@ class TestFrrSrFault < Minitest::Test
     @lab.isisd("show.segment_routing").dig("levels", "1", "findings").map { _1["name"] }.first
   end
 
+  # The label routes each receiver has once the area has settled: its
+  # label for r's prefix, and for the other receiver's, whose LSP comes
+  # through s1 (index 1 isisd's, 2 FRR's; test/support/sr_fault_lab.rb).
+  # The baseline waits for both: FRR can install 18001 after it has
+  # labelled r's route, and then the first fault counts it as added
+  # (measured in CI, 2026-11-28, twice).
+  SETTLED_LABELS = { isisd: [SrFaultLab::ISISD_SRGB + 2, SrFaultLab::ISISD_SRGB + 5],
+                     frr: [SrFaultLab::FRR_SRGB + 1, SrFaultLab::FRR_SRGB + 5] }.freeze
+
+  def settled_labels?
+    { isisd: isisd_reading[1], frr: frr_reading[1] }.all? { |who, labels| (SETTLED_LABELS[who] - labels).empty? }
+  end
+
   def test_each_entry_to_isisd_and_frr
     @lab = SrFaultLab.new("sf#{Process.pid % 1000}").start
-    assert @lab.wait_for(90) { isisd_reading[0] == 17_005 && frr_reading[0] == 17_005 && learned? },
-           "both receivers label r's route through s1 first\n#{@lab.report}"
+    ready = -> { isisd_reading[0] == 17_005 && frr_reading[0] == 17_005 && settled_labels? && learned? }
+    assert @lab.wait_for(90, &ready), "both receivers label r's route through s1, and the other's prefix, first\n#{@lab.report}"
     base = { isisd: isisd_reading[1], frr: frr_reading[1] }
     check_frr = frr_version == FRR_VERSION
     ISIS::Fault.catalog.each do |e|

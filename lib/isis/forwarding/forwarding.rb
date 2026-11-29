@@ -48,15 +48,25 @@ module ISIS
 
     # One TI-LFA backup route (Spf::Backups): +kind+ :install, :replace or
     # :withdraw, the +prefix+ and its +family+, and for an install the
-    # +adjacency+ it leaves on and the +labels+ it pushes, top first. An
-    # adapter puts it beside the route, at a worse priority, so the kernel
-    # takes it only when the route's next hop is gone (docs/ti-lfa.md).
-    BackupOperation = Struct.new(:kind, :prefix, :family, :adjacency, :labels, :level, keyword_init: true) do
+    # +adjacency+ it leaves on and the +labels+ it pushes, top first, or
+    # for an SRv6 backup (Spf::Srv6Backups) the +sids+ it encapsulates
+    # with. An adapter puts it beside the route, at a worse priority, so
+    # the kernel takes it only when the route's next hop is gone
+    # (docs/ti-lfa.md).
+    BackupOperation = Struct.new(:kind, :prefix, :family, :adjacency, :labels, :level, :sids, keyword_init: true) do
       def to_s
         return "withdraw backup #{prefix}" if kind == :withdraw
+        return "#{kind} backup #{prefix} via #{adjacency.circuit} encap #{sids.join(',')}" if sids
 
         "#{kind} backup #{prefix} via #{adjacency.circuit} push #{labels.empty? ? 'nothing' : labels.join('/')}"
       end
+    end
+
+    # One local route in or out: +address+, one of this system's own IPv6
+    # addresses, as a local route in the main table, so an End.DT6 SID's
+    # lookup there delivers to it (Srv6Table).
+    LocalOperation = Struct.new(:kind, :address, keyword_init: true) do
+      def to_s = "#{kind} local #{address}"
     end
 
     # The backup operations that take +before+ to +after+, each a prefix
@@ -72,9 +82,9 @@ module ISIS
         family = prefix.include?(":") ? :ipv6 : :ipv4
         if new.nil?
           BackupOperation.new(kind: :withdraw, prefix: prefix, family: family, level: level)
-        elsif old.nil? || old.adjacency != new.adjacency || old.labels != new.labels
+        elsif old.nil? || old.adjacency != new.adjacency || old.labels != new.labels || old.sids != new.sids
           BackupOperation.new(kind: old ? :replace : :install, prefix: prefix, family: family,
-                              adjacency: new.adjacency, labels: new.labels, level: level)
+                              adjacency: new.adjacency, labels: new.labels, level: level, sids: new.sids)
         end
       end
     end
@@ -145,14 +155,26 @@ module ISIS
     # the kernel refused is tried again on the next run.
     #
     # Logged, as events of kind :srv6: a SID installed or withdrawn at
-    # info, and one refused at warn, once, when it is first refused.
+    # info, and one the adapter did not install at warn, once, when it is
+    # first refused: by the kernel, or with no neighbour address for an
+    # End.X; the adapter's own line says which.
+    #
+    # +local+ lists this system's own IPv6 addresses. Each goes in as a
+    # local route in the main table, once, at the first update: an
+    # End.DT6 SID looks the inner packet up there, which finds no local
+    # address of its own (the local table has them), so without it a
+    # repair ending at this system, Q the destination's own node, would
+    # be dropped here. Measured in step 5 (docs/design/srv6.md, "Step 5's
+    # gate").
     class Srv6Table
-      attr_reader :installed, :refused, :device
+      attr_reader :installed, :refused, :device, :local
 
-      def initialize(adapter:, log:, device:)
+      def initialize(adapter:, log:, device:, local: [])
         @adapter = adapter
         @log = log
         @device = device
+        @local = local
+        @local_done = local.empty?
         @tables = {}
         @installed = {}
         @refused = {}
@@ -167,6 +189,7 @@ module ISIS
 
       # +own+ is the level's Spf::Srv6#own, or nil for none.
       def update(level, own)
+        install_local unless @local_done
         @tables[level] = (own || []).to_h { [_1.sid, _1] }
         want = {}
         @tables.keys.sort.reverse_each { |l| want.merge!(@tables[l]) }
@@ -183,6 +206,18 @@ module ISIS
 
       def by_address(sid) = IPAddr.new(sid).to_i
 
+      def install_local
+        @local_done = true
+        @local.each do |address|
+          op = LocalOperation.new(kind: :install, address: address)
+          if @adapter.apply(op)
+            @log.info("SRv6 #{op}, for End.DT6 to deliver to it", kind: :srv6, address: address, change: :installed)
+          else
+            @log.warn("SRv6 #{op} refused by the kernel", kind: :srv6, address: address, change: :refused)
+          end
+        end
+      end
+
       # The same seg6local route: behaviour, interface and next hop.
       def same?(a, b)
         key = ->(o) { [o.behavior, o.adjacency&.circuit, o.adjacency&.address6] }
@@ -197,7 +232,7 @@ module ISIS
           @log.info("SRv6 #{op}", kind: :srv6, sid: own.sid, behavior: own.behavior, change: :installed)
         elsif !@refused.key?(own.sid)
           @refused[own.sid] = own
-          @log.warn("SRv6 SID #{own.sid} #{own.behavior} refused by the kernel",
+          @log.warn("SRv6 SID #{own.sid} #{own.behavior} not installed; tried again on the next run",
                     kind: :srv6, sid: own.sid, behavior: own.behavior, change: :refused)
         end
       end

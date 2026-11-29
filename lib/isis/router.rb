@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "ipaddr"
+
 module ISIS
   # A whole IS-IS system from one configuration: a database, an originator
   # and a Decision Process per level, a circuit per interface (a LAN
@@ -77,7 +79,9 @@ module ISIS
   #                                 link failing (RFC 9855, docs/ti-lfa.md);
   #                                 node: against the neighbour failing, and
   #                                 the link's where no node backup exists;
-  #                                 point-to-point and segment routing only
+  #                                 point-to-point only; over MPLS with
+  #                                 segment_routing, and for IPv6 routes
+  #                                 over SRv6 with srv6
   #       affinity: [red]           the link's groups, names in affinity_map,
   #                                 sent for flex-algo in an ASLA sub-TLV
   #                                 (RFC 9479, docs/design/flex-algo.md)
@@ -196,7 +200,11 @@ module ISIS
       unless TI_LFA.include?(mode.to_s)
         raise ArgumentError, "interface #{name}: ti_lfa is #{TI_LFA.join(' or ')}, not #{mode}"
       end
-      raise ArgumentError, "interface #{name}: ti_lfa needs segment_routing" unless config[:segment_routing]
+      # With srv6, IPv6 routes are protected over SRv6 (docs/design/srv6.md,
+      # "TI-LFA over SRv6"); with segment_routing, IPv4 routes over MPLS.
+      unless config[:segment_routing] || config[:srv6]
+        raise ArgumentError, "interface #{name}: ti_lfa needs segment_routing or srv6"
+      end
       raise ArgumentError, "interface #{name}: ti_lfa protects point-to-point interfaces" if network == "broadcast"
     end
 
@@ -620,7 +628,18 @@ module ISIS
           return nil
         end
       end
-      Forwarding::Srv6Table.new(adapter: @adapters.values.first, log: @log, device: @srv6.interface)
+      Forwarding::Srv6Table.new(adapter: @adapters.values.first, log: @log, device: @srv6.interface,
+                                local: @srv6.decap ? own_addresses : [])
+    end
+
+    # This host's global IPv6 addresses inside the configuration's
+    # ipv6_prefixes: the ones a remote repair may end at here, by this
+    # system's End.DT6 (Forwarding::Srv6Table, +local+).
+    def own_addresses
+      return [] unless @host.respond_to?(:addresses6)
+
+      prefixes = @config.fetch(:ipv6_prefixes, []).map { IPAddr.new(_1[:prefix].to_s) }
+      @host.addresses6.select { |a| prefixes.any? { _1.include?(IPAddr.new(a)) } }
     end
 
     # The circuits of the interfaces whose configuration says adj_sid:

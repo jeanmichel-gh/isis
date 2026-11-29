@@ -76,4 +76,9 @@ class TestRouterHost < Minitest::Test
     File.write(File.join(dir, "flags"), "0x83\n")
     assert_nil @host.srv6("sr0")
   end
+
+  # The global addresses, scope 0, whatever the interface.
+  def test_addresses6
+    assert_equal ["2001:db8::1"], @host.addresses6
+  end
 end
