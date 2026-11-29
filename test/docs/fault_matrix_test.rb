@@ -32,6 +32,10 @@ class TestFaultMatrixDoc < Minitest::Test
     assert_equal ISIS::Fault.flex_topology_names, rows("Flex-algo topologies").keys
   end
 
+  def test_every_srv6_entry
+    assert_equal ISIS::Fault.srv6_names, rows("SRv6 data").keys
+  end
+
   def test_every_packet
     assert_equal ISIS::Fault.packet_names, rows("Packets at the PLR").keys
   end
@@ -45,6 +49,8 @@ class TestFaultMatrixDoc < Minitest::Test
     ISIS::Fault.flex_algo_catalog.each { |e| assert_equal FaultMatrix.expect_text(e, :flex), d[e[:name]][3], e[:name] }
     f = rows("Flex-algo topologies")
     ISIS::Fault.flex_topologies.each { |e| assert_equal FaultMatrix.expect_text(e, :flex_topology), f[e[:name]][3], e[:name] }
+    v = rows("SRv6 data")
+    ISIS::Fault.srv6_catalog.each { |e| assert_equal FaultMatrix.expect_text(e, :srv6), v[e[:name]][3], e[:name] }
   end
 
   def test_two_receivers
@@ -52,7 +58,7 @@ class TestFaultMatrixDoc < Minitest::Test
   end
 
   def test_every_cell_was_measured
-    %w[SR\ data Topologies Flex-algo\ data Flex-algo\ topologies Packets\ at\ the\ PLR].each do |s|
+    %w[SR\ data Topologies Flex-algo\ data Flex-algo\ topologies SRv6\ data Packets\ at\ the\ PLR].each do |s|
       rows(s).each { |n, cells| refute_includes cells[4..5], "not run", "#{s}: #{n}" }
     end
   end
