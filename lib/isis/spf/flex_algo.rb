@@ -16,7 +16,9 @@ module ISIS
     #
     # An algorithm not configured is not looked at: a router "not
     # configured to participate ... MUST ignore FAD sub-TLV advertisements"
-    # for it. No Level 1 copy of the Level 2 winner (decision 5).
+    # for it. Nor is one configured with participate: false: no winner is
+    # selected for it (docs/design/flex-algo.md, "Participation while
+    # isisd runs"). No Level 1 copy of the Level 2 winner (decision 5).
     #
     # The Decision Process runs #update after each SPF run. A change of
     # winner, of support or of taking part is an event of kind :flex_algo,
@@ -24,12 +26,13 @@ module ISIS
     # SR-Algorithm and Prefix-SIDs follow #participating.
     class FlexAlgo
       # What this system sees of one configured algorithm.
-      Status = Struct.new(:algorithm, :winner, :origin, :participating, :candidates, keyword_init: true) do
+      Status = Struct.new(:algorithm, :winner, :origin, :participating, :candidates, :off, keyword_init: true) do
         def supported? = winner&.supported? || false
 
         # Why this system does not take part, or nil.
         def reason
           return nil if participating
+          return "not configured to participate" if off
           return "no FAD" unless winner
 
           "the winning FAD: #{winner.unsupported}"
@@ -42,7 +45,7 @@ module ISIS
             h[:supported] = supported?
           end
           h[:reason] = reason if reason
-          h[:candidates] = candidates
+          h[:candidates] = candidates unless off
           h
         end
       end
@@ -122,6 +125,8 @@ module ISIS
       end
 
       def status(algorithm, definitions)
+        return Status.new(algorithm: algorithm, participating: false, off: true) unless @config[algorithm].participate
+
         offers = definitions.filter_map { |id, d| [id, d[algorithm]] if d[algorithm] }
         # The winner first: the greatest priority, then the greatest
         # System ID, compared as octets.

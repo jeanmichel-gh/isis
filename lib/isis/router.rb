@@ -404,9 +404,12 @@ module ISIS
     end
 
     # Algorithm +algorithm+'s FAD changed while running (policy.flex_algo):
-    # +changes+ any of advertise, priority, metric_type, exclude_any,
-    # include_any, include_all and exclude_srlg, checked as the file's are.
-    # Each level selects again, and the LSPs go out with the new FAD.
+    # +changes+ any of advertise, participate, priority, metric_type,
+    # exclude_any, include_any, include_all and exclude_srlg, checked as the
+    # file's are. Each level selects again, and the LSPs go out with the
+    # new FAD. With participate false, this system stops taking part:
+    # the algorithm out of SR-Algorithm, no Prefix-SID for it, its label
+    # routes removed.
     def set_flex_algo(algorithm, changes)
       entry = @flex_config.change(algorithm, Router.symbolize(changes))
       why = "policy.flex_algo #{entry.algorithm}"
