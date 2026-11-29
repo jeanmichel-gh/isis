@@ -221,6 +221,18 @@ class TestRouterFlexAlgo < Minitest::Test
     refute_empty b.decisions[1].flex_labels
   end
 
+  # show.flex_algo of a system with participate false: the algorithm with
+  # its reason, no winner and no candidates. The view read candidates of
+  # every algorithm, and failed on this one (found on routescope's
+  # fa-teach lab, isis 38ace3a).
+  def test_show_flex_algo_while_not_taking_part
+    _, b = pair
+    b.set_flex_algo(128, { "participate" => false })
+    run_for(10)
+    algo = ISIS::Daemon::Views.new(b).flex_algo[:levels][1][:algorithms].first
+    assert_equal({ algorithm: 128, participating: false, reason: "not configured to participate", routes: [] }, algo)
+  end
+
   # A system that does not take part may still send its FAD (RFC 9350
   # section 5.3, "MAY"), and the others select it.
   def test_a_fad_from_a_system_not_taking_part
