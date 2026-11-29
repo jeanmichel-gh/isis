@@ -371,8 +371,8 @@ same, and as the average (33) too, as FRR 10.7.1 sends a link with
 `affinity-map` takes bit position 1023 and refuses 1024. A delay or TE
 metric is 24 bits. `srlg` needs `ip_addresses`, since TLV 238 names the
 link by them; past 58 SRLGs it takes a second TLV 238. The interfaces'
-attributes are checked as the file is read; `link.attributes`, to
-change them while isisd runs, is not built yet.
+attributes are checked as the file is read. `link.attributes` changes
+them while isisd runs, checked the same way (below, "API and CLI").
 
 Participation depends on the database, so a change of winning FAD
 regenerates the LSP. The LSP generation timer covers it.
@@ -630,6 +630,13 @@ that is step 7's.
   algorithm ("Participation while isisd runs", proposed).
 - `link.attributes`: change an interface's affinity, delay or TE metric
   while isisd runs, as `link.metric` does for the metric.
+  As built (2026-11-29): `interface`, and any of `affinity`, `delay`,
+  `te_metric` and `srlg`, the file's keys; a key given null removes the
+  attribute. A refused change leaves the interface as it was. Each
+  level's LSP goes out again with the new ASLA and TLV 238. It answers
+  the interface's attributes. A link is pruned as its originator
+  advertises it (section 13), so a color on one side prunes that side
+  only.
 - `isis-cli`: `show isis flex-algo`, and the algorithm in the label and
   topology views.
 

@@ -158,6 +158,46 @@ class TestRouterFlexAlgo < Minitest::Test
     assert_equal [19_102], row.dig(:backup, :labels), row.inspect
   end
 
+  # link.attributes: A's link to B made red while running. B's view of A's
+  # link gains the group and the delay. With a FAD that excludes red, A's
+  # tree for 128 loses B: a link is pruned as its originator advertises it
+  # (RFC 9350 section 13), so B's own tree, over B's side, keeps A.
+  # Removed again, A reaches B in 128 once more.
+  def test_link_attributes_while_running
+    flex = { algorithm: 128, priority: 100, exclude_any: ["red"] }
+    a = router(conf("a", flex).merge(affinity_map: { red: 1 }), "00:00:00:00:00:0a")
+    b = router(conf("b", flex.merge(advertise: false)).merge(affinity_map: { red: 1 }), "00:00:00:00:00:0b")
+    @routers.each(&:start)
+    run_for(15)
+    route = -> { a.decisions[1].flex_routes[128]&.key?("10.255.0.2/32") }
+    assert route.call, "before: A reaches B in 128"
+    assert_equal({ interface: "ab", affinity: ["red"], delay: 5000 },
+                 a.set_link_attributes("ab", { "affinity" => ["red"], "delay" => 5000 }))
+    run_for(5)
+    link = ISIS::Daemon::Views.new(b).topology(level: 1)[:nodes].find { _1[:id] == "0000.0000.000a.00" }[:neighbors].first
+    assert_equal [[1], 5000], [link[:affinity], link.dig(:delay, :min)]
+    refute route.call, "red: A's link is pruned from 128"
+    assert b.decisions[1].flex_routes[128].key?("10.255.0.1/32"), "B's side is not red"
+    assert_equal({ interface: "ab", delay: 5000 }, a.set_link_attributes("ab", { "affinity" => nil }))
+    run_for(5)
+    assert route.call, "after: 128 is back"
+  end
+
+  def test_link_attributes_refusals
+    a, = pair
+    refuse = ->(name, changes) { assert_raises(ArgumentError) { a.set_link_attributes(name, changes) }.message }
+    assert_equal "no interface ef; the interfaces are ab", refuse.("ef", { "delay" => 1 })
+    assert_equal "link.attributes takes affinity, delay, te_metric, srlg, not metric", refuse.("ab", { "metric" => 1 })
+    assert_equal "link.attributes needs one of affinity, delay, te_metric, srlg", refuse.("ab", {})
+    assert_equal "interface ab: delay is 0 to 16777215, not 16777216", refuse.("ab", { "delay" => 1 << 24 })
+    assert_match(/\Ainterface ab: affinity red is not in affinity_map/, refuse.("ab", { "affinity" => ["red"] }))
+    assert_nil a.config[:interfaces].first[:delay], "a refused change leaves the interface as it was"
+    call = ISIS::Daemon::Api::METHODS.fetch("link.attributes")
+    api = Struct.new(:router).new(a)
+    assert_equal({ interface: "ab", te_metric: 7 }, call.(api, { "interface" => "ab", "te_metric" => 7 }))
+    assert_equal "link.attributes needs interface", assert_raises(ArgumentError) { call.(api, { "delay" => 1 }) }.message
+  end
+
   def test_refusals
     refuse = ->(c) { assert_raises(ArgumentError) { ISIS::Router.normalize(c) }.message }
     base = { segment_routing: {}, interfaces: [] }

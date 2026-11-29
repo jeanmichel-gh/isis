@@ -445,6 +445,13 @@ module ISIS
     # Intermediate system shall wait at least this long before
     # re-generating one of its own Link State PDUs" (7.3.21), per LSP
     # Number (7.3.4). Changes while one waits go with it.
+    # Each circuit's attributes for flex-algo changed while running
+    # (link.attributes): sent with the next LSP.
+    def link_attributes=(attributes)
+      @link_attributes = attributes
+      changed("link attributes changed") if @generated_at
+    end
+
     def changed(reason)
       return if @pending
 

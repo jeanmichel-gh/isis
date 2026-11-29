@@ -199,7 +199,8 @@ each prefix with an index for it gets a Prefix-SID for it, with the
 flags of its algorithm 0 one. With no FAD, or one it cannot run, it
 stops taking part and withdraws both. A change is an event of kind
 `flex_algo`. `show.flex_algo` shows the selection; `policy.flex_algo`
-changes a FAD while isisd runs.
+changes a FAD while isisd runs, and `link.attributes` an interface's
+affinity, delay, TE metric or SRLGs.
 
 For each algorithm it takes part in, isisd computes the algorithm's own
 tree after each SPF run (RFC 9350 section 13). A system whose
@@ -390,6 +391,7 @@ Every method:
 | `policy.redistribute` | `kinds` | the host route kinds redistributed |
 | `policy.overload` | `on` | the overload bit in every level's LSP |
 | `policy.flex_algo` | `algorithm`, and any of `advertise`, `priority`, `metric_type`, `exclude_any`, `include_any`, `include_all`, `exclude_srlg` | change a configured algorithm's FAD while running, checked as the file's `flex_algo` is; each level selects again, and the LSPs go out with the new FAD |
+| `link.attributes` | `interface`, and any of `affinity`, `delay`, `te_metric`, `srlg` | change an interface's link attributes for flex-algo while running, checked as the file's are; null removes one; the LSPs go out with the new ASLA, so each algorithm computes again; answers the interface's attributes |
 | `policy.ti_lfa` | `interface`, `mode` | TI-LFA on one interface while running: `off`, `link` or `node`, checked as the file's `ti_lfa` is; each level runs again, so the backups are computed, installed or withdrawn at once |
 | `api.info` | | versions, every method, the last event number |
 | `events.subscribe` | `since` | turns the connection into a stream of events |
