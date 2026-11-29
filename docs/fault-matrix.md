@@ -4,7 +4,7 @@ What isisd and FRR's isisd do with each entry of the fault catalog
 (`ISIS::Fault`, `docs/protocol-testing.md`), beside what the RFC
 expects. As bfd4r's and vtep4r's `docs/fault-matrix.md`.
 
-**Generated** by `rake fault_matrix` on 2026-11-27, Linux 7.0.0-1020-azure,
+**Generated** by `rake fault_matrix` on 2026-11-29, Linux 7.0.0-1020-azure,
 isis4r 0.1.0, Ruby 3.3.14, FRR 10.5.1. Do not edit it by hand; run again, as root:
 
 ```sh
@@ -89,9 +89,9 @@ elects it; or the label routes it added.
 | `fad_s_bit` | a FAD for algorithm 128 in a Router Capability TLV with S set | ignore_fad (RFC 9350 5.1) | no FAD, not taking part; finding fad_s_bit | **s1's FAD, priority 0, taking part** |
 | `fad_eag_length` | a FAD whose Exclude Admin Group is 5 octets | ignore_fad (RFC 9350 6.1) | no FAD, not taking part; finding fad_eag_length | **discards s1's LSP, keeps the one before** |
 | `fad_unsupported` | a FAD for algorithm 128 with calculation type 1 | stop_participating (RFC 9350 5.3) | s1's FAD, priority 0, not taking part; finding fad_unsupported | s1's FAD, priority 0, not taking part |
-| `fapm_algorithm_range` | a FAPM for algorithm 100 on the loopback | ignore_fapm (RFC 9350 8) | no FAPM read | prints no FAPM |
-| `fapm_twice` | two FAPMs for algorithm 128 on the loopback, metrics 10 and 20 | use_first (RFC 9350 8) | no FAPM read | prints no FAPM |
-| `prefix_sid_algorithm_twice` | two Prefix-SIDs for algorithm 0 on the loopback, indexes 3 and 4 | use_first (RFC 8402 3.1) | adds 23984 | adds 25984 |
+| `fapm_algorithm_range` | a FAPM for algorithm 100 on the loopback | ignore_fapm (RFC 9350 8) | no FAPM read; finding fapm_algorithm_range | prints no FAPM |
+| `fapm_twice` | two FAPMs for algorithm 128 on the loopback, metrics 10 and 20 | use_first (RFC 9350 8) | no FAPM read; finding fapm_twice | prints no FAPM |
+| `prefix_sid_algorithm_twice` | two Prefix-SIDs for algorithm 0 on the loopback, indexes 3 and 4 | use_first (RFC 8402 3.1) | adds 23984; finding prefix_sid_algorithm_twice | adds 25984 |
 
 isisd reads no FAPM: FAPMs wait for the M flag (`docs/design/flex-algo.md`,
 decision 2). It uses the first of two Prefix-SIDs for one algorithm.
@@ -124,6 +124,35 @@ to D in 128: its first hops and metric.
 | `fa_no_fad` | no system advertises a FAD: S does not take part | not taking part | not taking part | not taking part |
 | `fa_ti_lfa_constraint` | S protects its link to F with TI-LFA; A to D is red, the FAD excludes red: the repair goes by B, where algorithm 0's goes by A | winner D; by F, metric 2; repair via B: Node-SID(D) | winner D; by F, metric 2; repair via B: Node-SID(D) | winner D; by F, metric 2; repair via B: Node-SID(D) |
 
+## SRv6 data
+
+`test/interop/frr_srv6_fault_test.rb`. The same s1 as for SR data,
+with IPv6 and SRv6 on every system. Each entry goes in s1's own LSP
+on a locator of its own, `fc00:f:N::/48`, beside s1's
+`fc00:0:9::/48`, in TLV 27 and TLV 236. `L::` is that locator's
+function 0. A cell says whether the receiver routes the locator,
+and what it makes of the TLV 27 entry: isisd what it reads, FRR what
+it prints, which does not say what it uses. FRR installs no SID of
+another system's, so only its route is judged.
+
+| Entry | What | RFC expects | isisd | FRR isisd |
+| --- | --- | --- | --- | --- |
+| `locator_size_invalid` | a locator with a Loc-Size of 129 | route it from TLV 236, ignore its TLV 27 (RFC 9352 7.1) | routes the locator; ignores its TLV 27; finding locator_size_invalid | **discards s1's LSP, keeps the one before** |
+| `locator_algorithm_conflict` | the same locator in a second SRv6 Locator TLV, at algorithm 128 | route it from TLV 236, ignore its TLV 27 (RFC 9352 7.2) | routes the locator; ignores its TLV 27; finding locator_algorithm_conflict | routes the locator; prints 2 TLV 27 entries; End SIDs End L::, End L::; End.X L:1:: |
+| `end_sid_outside_locator` | an End SID that is not in its locator | route it, read it, no End SID (RFC 9352 7.2) | routes the locator; reads it, no End SID; End.X L:1::; finding end_sid_outside_locator | routes the locator; prints 1 TLV 27 entry; End SIDs End fc00:0:99::; End.X L:1:: |
+| `end_x_sid_no_locator` | an End.X SID that no locator of the system covers | route it, read it, no End.X (RFC 9352 8) | routes the locator; reads it, End SIDs End L::; finding end_x_sid_no_locator | routes the locator; prints 1 TLV 27 entry; End SIDs End L::; End.X fc00:0:99:1:: |
+| `sid_structure_twice` | an End SID with two SID Structure sub-sub-TLVs | route it, read it, no End SID (RFC 9352 9) | routes the locator; reads it, no End SID; End.X L:1::; finding sid_structure_twice | routes the locator; prints 1 TLV 27 entry; End SIDs End L::; End.X L:1:: |
+| `sid_structure_too_long` | an End SID whose SID Structure sums to 144 bits | route it, read it, no End SID (RFC 9352 9) | routes the locator; reads it, no End SID; End.X L:1::; finding sid_structure_too_long | routes the locator; prints 1 TLV 27 entry; End SIDs End L::; End.X L:1:: |
+| `behavior_not_allowed` | an End SID with behaviour End.X, 5 | route it, read it, no End SID (RFC 9352 10) | routes the locator; reads it, no End SID; End.X L:1::; finding behavior_not_allowed | routes the locator; prints 1 TLV 27 entry; End SIDs End.X L::; End.X L:1:: |
+| `behavior_unknown` | an End SID with behaviour 125, which IANA lists as unassigned | route it, read it, no End SID (RFC 9352 7.2) | routes the locator; reads it, no End SID; End.X L:1::; finding behavior_unknown | routes the locator; prints 1 TLV 27 entry; End SIDs Unspec L::; End.X L:1:: |
+| `anycast_and_node` | a locator whose Prefix Attribute Flags set both N and A | route it, read it, flags A (RFC 9352 6) | routes the locator; reads it, flags A, End SIDs End L::; End.X L:1::; finding anycast_and_node | routes the locator; prints 1 TLV 27 entry; End SIDs End L::; End.X L:1:: |
+| `x_flag_mismatch` | a locator with X set in TLV 27 and clear in TLV 236 | route it, read it, no flag (RFC 9352 6) | routes the locator; reads it, End SIDs End L::; End.X L:1::; finding x_flag_mismatch | routes the locator; prints 1 TLV 27 entry; End SIDs End L::; End.X L:1:: |
+| `fapm_in_locator` | a FAPM for algorithm 128 in the SRv6 Locator TLV | route it, read it, End SIDs End L:: (RFC 9350 8) | routes the locator; reads it, End SIDs End L::; End.X L:1::; finding fapm_in_locator | routes the locator; prints 1 TLV 27 entry; End SIDs End L::; End.X L:1:: |
+
+isisd reports `behavior_unknown` on the gaps channel: isis4r has no
+code for behaviour 125, and RFC 9352 7.2 and 8.1 have a receiver
+ignore a behaviour it does not know, as isisd does.
+
 ## Packets at the PLR
 
 `test/interop/kernel_ti_lfa_test.rb`, on `ti_lfa_pq_node`. The PLR's
@@ -147,4 +176,4 @@ known gap of isisd: a label route has no backup in the kernel
 The catalog's behaviours act over time and are not in the matrix.
 `test/unit/sim/behaviour_test.rb` runs each against a PLR.
 
-Differs from the RFC: `fad_subtlv_twice` (FRR isisd), `fad_split_differs` (FRR isisd), `fad_split_subtlv_twice` (FRR isisd), `fad_s_bit` (FRR isisd), `fad_eag_length` (FRR isisd), `packet_prefix_sid` (isisd), `packet_ip` (FRR isisd), `packet_prefix_sid` (FRR isisd), `prefix_sid_vl_invalid` (FRR isisd), `algorithm_not_advertised` (FRR isisd), `ti_lfa_pq_node` (FRR isisd), `ti_lfa_too_deep` (FRR isisd), `ti_lfa_figure_1` (FRR isisd), `ti_lfa_figure_2` (FRR isisd), `fa_system_id_tie` (FRR isisd), `fa_priority` (FRR isisd), `fa_last_resort` (FRR isisd), `fa_te_metric` (FRR isisd), `fa_exclude_srlg` (FRR isisd), `fa_delay` (FRR isisd), `fa_link_no_metric` (FRR isisd).
+Differs from the RFC: `fad_subtlv_twice` (FRR isisd), `fad_split_differs` (FRR isisd), `fad_split_subtlv_twice` (FRR isisd), `fad_s_bit` (FRR isisd), `fad_eag_length` (FRR isisd), `locator_size_invalid` (FRR isisd), `prefix_sid_vl_invalid` (FRR isisd), `algorithm_not_advertised` (FRR isisd), `packet_prefix_sid` (isisd), `packet_ip` (FRR isisd), `packet_prefix_sid` (FRR isisd), `ti_lfa_figure_1` (FRR isisd), `ti_lfa_figure_2` (FRR isisd), `ti_lfa_too_deep` (FRR isisd), `ti_lfa_pq_node` (FRR isisd), `fa_last_resort` (FRR isisd), `fa_priority` (FRR isisd), `fa_exclude_srlg` (FRR isisd), `fa_delay` (FRR isisd), `fa_te_metric` (FRR isisd), `fa_link_no_metric` (FRR isisd), `fa_system_id_tie` (FRR isisd).
