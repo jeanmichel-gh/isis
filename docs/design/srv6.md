@@ -11,10 +11,10 @@ origination, is built (#153, 2026-11-28): FRR 10.7.1 lists isisd as an SRv6
 node and decodes its SIDs ("Step 2's gate", below). Step 3, reading
 and the calculation, is built (#154, 2026-11-28): each side routes to the
 other's locator, and isisd reads FRR's SIDs ("Step 3's gate"). Step 4,
-forwarding, is built (2026-11-28): isisd's End, End.X and End.DT6 SIDs
+forwarding, is built (#155, 2026-11-28): isisd's End, End.X and End.DT6 SIDs
 are seg6local routes, its MSDs measured and sent, and traffic with a
-SID list crosses FRR and isisd both ways ("Step 4's gate"). Steps 5 to
-9 are not started.
+SID list crosses FRR and isisd both ways ("Step 4's gate"). Step 5,
+TI-LFA over SRv6, is in review (#156). Steps 6 to 9 are not started.
 
 This is P6's IS-IS half in routescope's `docs/protocol-coverage.md`:
 "IS-IS SRv6 locators and SIDs, BGP services over SRv6. The VM's kernel
