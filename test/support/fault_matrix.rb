@@ -13,14 +13,15 @@ require "fileutils"
 # docs/fault-matrix.md from the lines (FaultMatrix.render). Nothing is
 # measured twice: the matrix is what the interop tests found.
 #
-# Five groups, as the catalog's: SR data (frr_sr_fault_test.rb), the
+# Six groups, as the catalog's: SR data (frr_sr_fault_test.rb), the
 # topologies (frr_ti_lfa_test.rb), the packets at the PLR
-# (kernel_ti_lfa_test.rb), flex-algo's data (frr_flex_fault_test.rb)
-# and flex-algo's topologies (frr_flex_algo_topology_test.rb). The behaviours act over time and
-# are not in it.
+# (kernel_ti_lfa_test.rb), flex-algo's data (frr_flex_fault_test.rb),
+# flex-algo's topologies (frr_flex_algo_topology_test.rb) and SRv6's
+# data (frr_srv6_fault_test.rb). The behaviours act over time and are
+# not in it.
 module FaultMatrix
   RECEIVERS = { isisd: "isisd", frr: "FRR isisd" }.freeze
-  GROUPS = %i[sr topology packet flex flex_topology].freeze
+  GROUPS = %i[sr topology packet flex flex_topology srv6].freeze
 
   module_function
 
@@ -251,6 +252,73 @@ module FaultMatrix
     "#{entry[:expect]} (#{rfc})"
   end
 
+  # --- SRv6's data ------------------------------------------------------
+
+  # What RFC 9352 expects a receiver to make of each SRv6 entry, by the
+  # :rfc action of docs/design/srv6.md's validation table. Every entry
+  # carries its locator in TLV 236 too, which no rule touches, so every
+  # one is routed (section 5). Then, of the TLV 27 entry: whether it is
+  # read at all; its End SIDs, "L::" the locator's function 0; the
+  # Prefix Attribute Flags kept; and the End.X SIDs read beyond the
+  # system's own.
+  SRV6_OUTCOME = {
+    locator_size_invalid: { locator: false }, locator_algorithm_conflict: { locator: false },
+    end_sid_outside_locator: { locator: true, end_sids: [] }, end_x_sid_no_locator: { locator: true, end_x: [] },
+    sid_structure_twice: { locator: true, end_sids: [] }, sid_structure_too_long: { locator: true, end_sids: [] },
+    behavior_not_allowed: { locator: true, end_sids: [] }, behavior_unknown: { locator: true, end_sids: [] },
+    anycast_and_node: { locator: true, flags: %w[A] }, x_flag_mismatch: { locator: true, flags: [] },
+    fapm_in_locator: { locator: true, end_sids: ["End L::"] }
+  }.freeze
+
+  # A receiver's reading, in words: isisd's of the locator it read
+  # (+locator+ true or false), FRR's of what it prints (+locators+, the
+  # count of TLV 27 entries).
+  def srv6_text(got)
+    return "discards s1's LSP, keeps the one before" if got[:taken] == false
+
+    parts = [got[:route] ? "routes the locator" : "no route to the locator"]
+    if got.key?(:locators)
+      parts << "prints #{got[:locators]} TLV 27 #{got[:locators] == 1 ? 'entry' : 'entries'}"
+      parts << "End SIDs #{got[:end_sids].join(', ')}" unless got[:end_sids].empty?
+    elsif got[:locator]
+      read = ["reads it"]
+      read << "flags #{got[:flags].join}" unless got[:flags].empty?
+      read << (got[:end_sids].empty? ? "no End SID" : "End SIDs #{got[:end_sids].join(', ')}")
+      parts << read.join(", ")
+    else
+      parts << "ignores its TLV 27"
+    end
+    parts << "End.X #{got[:end_x].join(', ')}" unless got[:end_x].empty?
+    parts << "finding #{got[:finding]}" if got[:finding]
+    parts.join("; ")
+  end
+
+  # +got+ as srv6_text takes it. Judged on what the receiver shows it
+  # uses: isisd's reading in full; FRR's route alone, since it prints
+  # every SID it decodes and installs none of another system's.
+  def srv6_cell(name, got)
+    want = SRV6_OUTCOME.fetch(name)
+    agrees = if got[:taken] == false then false
+             elsif got.key?(:locators) then got[:route] == true
+             else got[:route] == true && want.all? { |k, v| got[k] == v }
+             end
+    cell(srv6_text(got), agrees)
+  end
+
+  def srv6_expect_text(name)
+    want = SRV6_OUTCOME.fetch(name)
+    return "route it from TLV 236, ignore its TLV 27" unless want[:locator]
+
+    more = want.except(:locator).map do |k, v|
+      case k
+      when :end_sids then v.empty? ? "no End SID" : "End SIDs #{v.join(', ')}"
+      when :end_x then "no End.X"
+      when :flags then v.empty? ? "no flag" : "flags #{v.join}"
+      end
+    end
+    "route it, read it, #{more.join(', ')}"
+  end
+
   # --- The document ----------------------------------------------------
 
   def expect_text(entry, group)
@@ -262,6 +330,9 @@ module FaultMatrix
     when :packet then entry[:expect] == :repair ? "the repair, then D's label in Q's SRGB" : "record"
     when :flex then flex_expect_text(entry)
     when :flex_topology then flex_topology_text(flex_expected(entry))
+    when :srv6
+      rfc = entry[:rfc][/RFC (\d+) section ([\d.]+)/] && "RFC #{$1} #{$2}"
+      "#{srv6_expect_text(entry[:name])} (#{rfc})"
     end
   end
 
@@ -362,6 +433,24 @@ module FaultMatrix
 
       #{head}
       #{rows.call(:flex_topology, ISIS::Fault.flex_topologies, ->(e) { e[:description] }).join("\n")}
+
+      ## SRv6 data
+
+      `test/interop/frr_srv6_fault_test.rb`. The same s1 as for SR data,
+      with IPv6 and SRv6 on every system. Each entry goes in s1's own LSP
+      on a locator of its own, `fc00:f:N::/48`, beside s1's
+      `fc00:0:9::/48`, in TLV 27 and TLV 236. `L::` is that locator's
+      function 0. A cell says whether the receiver routes the locator,
+      and what it makes of the TLV 27 entry: isisd what it reads, FRR what
+      it prints, which does not say what it uses. FRR installs no SID of
+      another system's, so only its route is judged.
+
+      #{head}
+      #{rows.call(:srv6, ISIS::Fault.srv6_catalog, ->(e) { e[:description] }).join("\n")}
+
+      isisd reports `behavior_unknown` on the gaps channel: isis4r has no
+      code for behaviour 125, and RFC 9352 7.2 and 8.1 have a receiver
+      ignore a behaviour it does not know, as isisd does.
 
       ## Packets at the PLR
 
