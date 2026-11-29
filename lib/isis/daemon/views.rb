@@ -179,7 +179,11 @@ module ISIS
             h = f.to_hash.except(:level)
             routes = @router.decisions[l]&.flex_routes || {}
             h[:algorithms] = h[:algorithms].map do |a|
-              a = a.merge(candidates: a[:candidates].map { |c| c.merge(hostname: names[c[:origin]]).compact })
+              # An algorithm with participate false has no candidates: its
+              # FADs are ignored (RFC 9350 section 5.3).
+              if a[:candidates]
+                a = a.merge(candidates: a[:candidates].map { |c| c.merge(hostname: names[c[:origin]]).compact })
+              end
               a = a.merge(winner: a[:winner].merge(hostname: names[a[:winner][:origin]]).compact) if a[:winner]
               a.merge(routes: (routes[a[:algorithm]] || {}).values.sort_by(&:prefix).map { flex_route(_1) })
             end
