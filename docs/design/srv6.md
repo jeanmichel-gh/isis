@@ -18,7 +18,7 @@ TI-LFA over SRv6, is built (#156, 2026-11-28): `Spf::Srv6Backups` and the
 `encap seg6` backups in the kernel, which takes one on carrier loss with
 isisd stopped ("Step 5's gate"). Step 6a, the injector, is built
 (#161, 2026-11-29). Step 6b, the `SRV6` entries in the fault matrix
-against FRR 10.5.1, is in review. Steps 6c to 9 are not started.
+against FRR 10.5.1, is built (#166, 2026-11-29). Steps 6c to 9 are not started.
 
 This is P6's IS-IS half in routescope's `docs/protocol-coverage.md`:
 "IS-IS SRv6 locators and SIDs, BGP services over SRv6. The VM's kernel
