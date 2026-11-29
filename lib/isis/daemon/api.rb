@@ -74,6 +74,11 @@ module ISIS
           algorithm = p.fetch("algorithm") { raise ArgumentError, "policy.flex_algo needs algorithm" }
           a.router.set_flex_algo(algorithm, p.except("algorithm"))
         end,
+        # An interface's affinity, delay, TE metric or SRLGs (flex-algo).
+        "link.attributes" => lambda do |a, p|
+          a.router.set_link_attributes(p.fetch("interface") { raise ArgumentError, "link.attributes needs interface" },
+                                       p.except("interface"))
+        end,
         "policy.overload" => lambda do |a, p|
           on = p["on"] == true
           a.router.originators.each_value { |o| o.overload = on }
