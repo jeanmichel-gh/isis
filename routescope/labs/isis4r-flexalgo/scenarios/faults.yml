@@ -36,8 +36,26 @@ steps:
     within: 30
   - expect: { mpls_label: { node: r1, label: 21204, next_hop: f1 } }
     name: 129 goes on
+  # Every isis4r router has stopped taking part before the clear. Each
+  # says so in its own LSP, which can reach r1 5 s after it is made
+  # (seen on CI, routescope #421): r1 must not take r3's old LSP for its
+  # answer after the clear.
+  - expect: { flex_algo: { node: r2, algorithm: 128, taking_part: false } }
+    within: 30
+  - expect: { flex_algo: { node: r3, algorithm: 128, taking_part: false } }
+    within: 30
+  - expect: { flex_algo: { node: r4, algorithm: 128, taking_part: false } }
+    within: 30
   - sim: fault.clear
     router: s1
+  # And each takes part again, then its new LSP has 12 s to reach r1.
+  - expect: { flex_algo: { node: r2, algorithm: 128, taking_part: true } }
+    within: 30
+  - expect: { flex_algo: { node: r3, algorithm: 128, taking_part: true } }
+    within: 30
+  - expect: { flex_algo: { node: r4, algorithm: 128, taking_part: true } }
+    within: 30
+  - sleep: 12
   - expect: { mpls_label: { node: r1, label: 21104, next_hop: r3 } }
     within: 30
 
