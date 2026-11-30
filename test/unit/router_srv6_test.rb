@@ -227,6 +227,68 @@ class TestRouterSrv6 < Minitest::Test
                  host.adapters[1].operations.grep(ISIS::Forwarding::SidOperation).map { [_1.kind, _1.sid.sid] }
   end
 
+  def locators_held(r, by) = grep(held(r, by), ISIS::Tlv::Srv6Locator).flat_map(&:entries).map(&:locator)
+
+  def prefixes_held(r, by)
+    grep(held(r, by), ISIS::Tlv::Ipv6Reachability).flat_map(&:entries).map(&:prefix).grep(/\Afc00/)
+  end
+
+  # policy.srv6 (docs/design/srv6.md, step 6d): a second locator
+  # advertised while running goes out in TLV 27 and TLV 236 with its End
+  # and End.DT6 SIDs, which go into the kernel, and b routes to it. Then
+  # the first withdrawn: its SIDs leave the LSP and the kernel, its route
+  # leaves b, and the End.X SID moves to the locator left, the first of
+  # algorithm 0.
+  def test_policy_srv6
+    a, b = pair({ forwarding: true })
+    host = @hosts.first
+    host.adapters[1].operations.clear
+    second = { "name" => "second", "prefix" => "fc00:0:11::/48", "structure" => STRUCTURE.transform_keys(&:to_s) }
+    got = ISIS::Daemon::Api::METHODS.fetch("policy.srv6").call(Struct.new(:router).new(a), { "advertise" => second })
+    assert_equal %w[main second], got[:locators].map { _1[:name] }
+    run_for(5)
+    assert_equal %w[fc00:0:1::/48 fc00:0:11::/48], locators_held(a, b)
+    assert_equal %w[fc00:0:1::/48 fc00:0:11::/48], prefixes_held(a, b)
+    assert b.decisions[1].routes["fc00:0:11::/48"]&.locator, "b routes to the new locator from TLV 27"
+    assert_equal [[:install, "fc00:0:11::"], [:install, "fc00:0:11:1::"]],
+                 host.adapters[1].operations.grep(ISIS::Forwarding::SidOperation).map { [_1.kind, _1.sid.sid] }
+    assert_equal %w[main second], ISIS::Daemon::Views.new(a).srv6[:locators].map { _1[:name] }
+    assert_equal %w[main second], a.config[:srv6][:locators].map { _1[:name] }
+    assert(@log.events.any? { _1.kind == :srv6 && _1.data[:change] == :advertised && _1.data[:locator] == "fc00:0:11::/48" })
+
+    host.adapters[1].operations.clear
+    assert_equal ["second"], a.set_srv6("withdraw" => "main")[:locators].map { _1[:name] }
+    run_for(5)
+    assert_equal %w[fc00:0:11::/48], locators_held(a, b)
+    assert_equal %w[fc00:0:11::/48], prefixes_held(a, b)
+    assert_nil b.decisions[1].routes["fc00:0:1::/48"]
+    ops = host.adapters[1].operations.grep(ISIS::Forwarding::SidOperation).map { [_1.kind, _1.sid.sid] }
+    assert_equal [[:install, "fc00:0:11:2::"], [:withdraw, "fc00:0:1::"], [:withdraw, "fc00:0:1:1::"],
+                  [:withdraw, "fc00:0:1:2::"]].sort, ops.sort
+    end_x = grep(held(a, b), ISIS::Tlv::ExtendedIsReachability).flat_map(&:entries).flat_map { _1.subtlvs.to_a }
+                                                                  .grep(ISIS::SubTlv::Srv6EndXSid).map(&:sid)
+    assert_equal ["fc00:0:11:2::"], end_x
+  end
+
+  # policy.srv6 refuses, each by name, what the file would: the last
+  # locator, an overlap, a name taken, an unknown key, and srv6 off.
+  def test_policy_srv6_refuses
+    a, = pair
+    refuse = ->(params) { assert_raises(ArgumentError) { a.set_srv6(params) }.message }
+    assert_match(/main is the last locator/, refuse.call("withdraw" => "main"))
+    assert_match(/no locator nope; the locators are main/, refuse.call("withdraw" => "nope"))
+    assert_match(/overlap/, refuse.call("advertise" => { "name" => "x", "prefix" => "fc00:0:1::/48", "structure" => STRUCTURE }))
+    assert_match(/two locators are named main/,
+                 refuse.call("advertise" => { "name" => "main", "prefix" => "fc00:0:7::/48", "structure" => STRUCTURE }))
+    assert_match(/block 32 and node 16 are 48 bits, the locator \/64/,
+                 refuse.call("advertise" => { "name" => "x", "prefix" => "fc00:0:7::/64", "structure" => STRUCTURE }))
+    assert_match(/takes advertise or withdraw, not color/, refuse.call("color" => 1))
+    assert_match(/needs one of advertise/, refuse.call({}))
+    assert_equal %w[main], a.srv6.locators.map(&:name), "nothing changed"
+    plain = router(conf(3, p2p(3)).except(:srv6), { "ab" => "00:00:00:00:00:0c" })
+    assert_match(/srv6 is not configured/, assert_raises(ArgumentError) { plain.set_srv6("withdraw" => "main") }.message)
+  end
+
   # Without the dummy, isisd says why and installs no SID; the locator
   # and SIDs are still advertised.
   def test_no_dummy
