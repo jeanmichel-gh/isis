@@ -3,11 +3,11 @@ name: Every locator, everywhere
 description: >
   The locators converge: every router, isisd and FRR, has a route in
   its kernel to every other router's locator, s1's and the far corner
-  of s1's grid, and each isisd has its own SIDs in its kernel. RFC 9352 section 5: a receiver
-  installs the locator. f2's locator is read as uSID on f1 only:
-  routescope knows a uSID End SID by FRR's name, uN, and isisd writes
-  the registry's, "End with NEXT-CSID". No pauses: a check, not a
-  lesson.
+  of s1's grid, and each isisd has its own SIDs in its kernel. RFC
+  9352 section 5: a receiver installs the locator. f2's locator is read
+  as uSID on f1 only: routescope knows a uSID End SID by FRR's name,
+  uN, and isisd writes the registry's, "End with NEXT-CSID". No pauses:
+  a check, not a lesson.
 timeout: 300
 
 steps:
