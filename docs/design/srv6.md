@@ -18,7 +18,8 @@ TI-LFA over SRv6, is built (#156, 2026-11-28): `Spf::Srv6Backups` and the
 `encap seg6` backups in the kernel, which takes one on carrier loss with
 isisd stopped ("Step 5's gate"). Step 6a, the injector, is built
 (#161, 2026-11-29). Step 6b, the `SRV6` entries in the fault matrix
-against FRR 10.5.1, is built (#166, 2026-11-29). Steps 6c to 9 are not started.
+against FRR 10.5.1, is built (#166, 2026-11-29). Step 6c, TI-LFA's
+topologies with SRv6 SIDs, is in review. Steps 7 to 9 are not started.
 
 This is P6's IS-IS half in routescope's `docs/protocol-coverage.md`:
 "IS-IS SRv6 locators and SIDs, BGP services over SRv6. The VM's kernel
@@ -1143,7 +1144,24 @@ agree, as for SR-MPLS. Then:
   Plus three of SRv6's own: Q without an End.DT6 SID (unprotected,
   `no_decap_sid`), Q the destination's node (`decap_local`, until the
   step's measurement decides), and a repair through a uSID node named
-  as single-CSID containers.
+  as single-CSID containers. **Built in 6c** as
+  `ISIS::Fault::SRV6_TI_LFA` and `SRV6_TOPOLOGIES`: every topology but
+  `ti_lfa_one_way`, and the first of the three,
+  `ti_lfa_srv6_no_decap_sid`. The second needs no entry of its own:
+  step 5 protected it with a local route at Q, and
+  `ti_lfa_p_and_q_adjacent` is that case. The third waits for uSID,
+  step 9. RFC 9855 7.2 gives less than the lists need: it says only
+  that no Prefix-SID precedes an Adjacency SID. The End.DT6 at the end
+  and the rule on the first SID are this design's, from what the
+  kernel did, and each list says which rule made it
+  (`docs/protocol-testing.md`). Two answers follow from the first-SID
+  rule: on `ti_lfa_figure_1` S reaches R1's locator by N1 too, the
+  failed node, so N2's End SID goes first; on `ti_lfa_figure_2` R2
+  reaches every SID of R7's through R3, the failed node, so there is
+  no repair, `first_sid_through_failure`. FRR 10.5.1 as the PLR, with
+  SRv6 and TI-LFA on, shows no SRv6 backup on any of them, and on
+  `ti_lfa_neighbor` a plain next hop through N, 5.1's empty list
+  (measured 2026-11-30).
 - **Behaviours**, in the simulator: a locator that flaps
   (`locator_flap`), End.X SIDs that change value every interval
   (`end_x_change`), and a locator advertised by two systems without the
@@ -1283,7 +1301,10 @@ One pull request each, in order. Each is small.
    topologies with SRv6 SIDs, which need step 5's `Spf::Srv6Backups`,
    and SRv6's three of its own. 6b and 6c were one pull request in this
    list; the topologies need a lab of their own on real routers, as
-   flex-algo's 7b did, so they are apart.
+   flex-algo's 7b did, so they are apart. 6c runs them on simulated
+   wires (`test/unit/fault_srv6_topology_test.rb`) and in network
+   namespaces (`test/interop/frr_srv6_ti_lfa_test.rb`, the fault
+   matrix's "SRv6 topologies").
 7. **`isis4r-srv6`.** The lab, with f1 and f2, and its scenarios.
 8. **Flex-algo locators**, after flex-algo's steps 4 and 5: locators
    and End.X SIDs per algorithm, the locator route from K's tree, TI-LFA

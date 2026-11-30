@@ -285,6 +285,51 @@ learns, and computes TI-LFA at the PLR. Each must give what it expects.
 isisd's and FRR's, and compares their repairs (`docs/ti-lfa.md`, "On
 real routers, against FRR").
 
+### TI-LFA's topologies over SRv6
+
+The same topologies with SRv6 and no SR-MPLS (`docs/design/srv6.md`,
+"3. Negative tests"): `ISIS::Fault::SRV6_TI_LFA` gives each the repair
+to D's IPv6 loopback, as SIDs, written by hand. `[:end, X]` is X's End
+SID, `[:end_x, X, Y]` X's End.X SID to Y, `[:decap, X]` X's End.DT6.
+Three rules make each list. RFC 9855 7.2 has the same P, Q and
+segments as SR-MPLS, and "no need for preceding an Adjacency SID with
+a Prefix-SID". The other two were measured in the kernel and are not
+the RFC's: the list ends in Q's End.DT6, since the kernel drops an End
+with an IPv6 packet inside; and the kernel routes the packet by its
+first SID alone, so the PLR's own route to that SID must avoid the
+failure, or the first hop's End SID goes first, or there is no repair.
+`ti_lfa_one_way` stays out, as on real routers.
+`ISIS::Fault::SRV6_TOPOLOGIES` adds SRv6's own, written as
+`TOPOLOGIES` are, with `no_decap`, the systems that send no End.DT6.
+
+| Entry | Failure | Expects |
+| --- | --- | --- |
+| `ti_lfa_neighbor` | link F at S, to D | `neighbor` via N: End.DT6(N) |
+| `ti_lfa_pq_node` | link F at S, to D | `pq_node` via A: End.DT6(B) |
+| `ti_lfa_p_and_q_adjacent` | link F at S, to D | `p_and_q_adjacent` via A: End.X(B-D), End.DT6(D) |
+| `ti_lfa_figure_1` | node N1 at S, to D | `p_and_q_apart` via N2: End(N2), End.X(R1-R2), End.X(R2-R3), End.DT6(R3) |
+| `ti_lfa_figure_2` | node R3 at R2, to D | unprotected, `first_sid_through_failure` |
+| `ti_lfa_no_path` | link F at S, to D | unprotected, `no_path` |
+| `ti_lfa_ecmp` | link F at S, to D | ECMP |
+| `ti_lfa_overload` | link F at S, to D | unprotected, `no_path` |
+| `ti_lfa_too_deep` | node F at S, to D | `p_and_q_apart` via A0: End.X(A0-A1), ..., End.X(A29-A30), End.DT6(A30), 31 SIDs |
+| `ti_lfa_srv6_no_decap_sid` | link F at S, to D | unprotected, `no_decap_sid` |
+
+```ruby
+ISIS::Fault.srv6_topology_names          # the entries
+ISIS::Fault.srv6_topologies              # each with srv6, its SIDs, and no_decap
+```
+
+`test/unit/fault_srv6_topology_test.rb` runs each on ordinary Routers
+on simulated wires, and `test/interop/frr_srv6_ti_lfa_test.rb` in
+network namespaces, the PLR isisd or FRR, for the fault matrix
+("SRv6 topologies"). FRR 10.5.1 shows no SRv6 backup on any of them;
+on `ti_lfa_neighbor` it backs up through N with no SID, a plain next
+hop, as 5.1's empty list allows.
+The design names two more of SRv6's own, which are elsewhere: Q the
+destination's own node is `ti_lfa_p_and_q_adjacent`, and a repair
+through a uSID node waits for uSID, the design's step 9.
+
 ### Flex-algo's topologies
 
 The catalog's flex-algo topologies, `ISIS::Fault::FLEX_ALGO_TOPOLOGIES`:
@@ -430,5 +475,6 @@ flex-algo and SRv6 entry, topology and packet beside what the RFC
 expects. `rake fault_matrix` writes it, as root with FRR, from what the
 interop tests measured: `frr_sr_fault_test.rb`, `frr_ti_lfa_test.rb`,
 `kernel_ti_lfa_test.rb`, `frr_flex_fault_test.rb`,
-`frr_flex_algo_topology_test.rb` and `frr_srv6_fault_test.rb`. `test/docs/fault_matrix_test.rb` fails when the
+`frr_flex_algo_topology_test.rb`, `frr_srv6_fault_test.rb` and
+`frr_srv6_ti_lfa_test.rb`. `test/docs/fault_matrix_test.rb` fails when the
 catalog gains an entry the matrix does not show.

@@ -120,6 +120,25 @@ class TestFaultMatrixDoc < Minitest::Test
     assert_equal "route it from TLV 236, ignore its TLV 27 (RFC 9352 7.2)", FaultMatrix.expect_text(e, :srv6)
   end
 
+  # SRv6 topologies' cells: the first hop and SIDs judged; no backup
+  # agrees only where there is no repair.
+  def test_srv6_topology_cells
+    e = ISIS::Fault.srv6_topologies.find { _1[:name] == :ti_lfa_p_and_q_adjacent }
+    got = e[:srv6]
+    assert_equal({ text: "via A: End.X(B-D), End.DT6(D)", agrees: true }, FaultMatrix.srv6_topology_cell(got, e[:srv6]))
+    assert_equal false, FaultMatrix.srv6_topology_cell(got.merge(sids: got[:sids].last(1)), e[:srv6])[:agrees]
+    assert_equal({ text: "no backup", agrees: false }, FaultMatrix.srv6_topology_cell({ none: true }, e[:srv6]))
+    n = ISIS::Fault.srv6_topologies.find { _1[:name] == :ti_lfa_neighbor }[:srv6]
+    assert_equal({ text: "via N: no SID", agrees: true }, FaultMatrix.srv6_topology_cell({ first_hop: "N", sids: [] }, n))
+    assert_equal false, FaultMatrix.srv6_topology_cell({ first_hop: "F", sids: [] }, n)[:agrees]
+    f2 = ISIS::Fault.srv6_topologies.find { _1[:name] == :ti_lfa_figure_2 }[:srv6]
+    assert FaultMatrix.srv6_topology_cell({ none: true }, f2)[:agrees]
+    assert_equal "unprotected, first_sid_through_failure", FaultMatrix.srv6_repair_text(f2)
+    deep = ISIS::Fault.srv6_topologies.find { _1[:name] == :ti_lfa_too_deep }[:srv6]
+    assert_equal "via A0: End.X(A0-A1), End.X(A1-A2), ... End.DT6(A30) (31 SIDs)", FaultMatrix.srv6_repair_text(deep)
+    assert_equal "via S: End.DT6(B)", FaultMatrix.expect_text({ srv6: { first_hop: "S", sids: [[:decap, "B"]] } }, :srv6_topology)
+  end
+
   def test_every_srv6_entry_has_an_outcome
     assert_equal ISIS::Fault.srv6_names, FaultMatrix::SRV6_OUTCOME.keys
   end
