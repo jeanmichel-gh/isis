@@ -70,6 +70,8 @@ r2's end of the r1-r2 link goes down, so both ends lose carrier. h1 pings h2 on 
 - isisd converged on the path through f1, at metric 1040, in 9.4 s. With the link back, r1 was on r2 again in 1.6 s.
 - The flow lost 1 packet of 999, with no outage of two packets in a row. The scenario holds it under 1 s; isisd's convergence alone would take 9 s.
 
+Then all four scenarios passed twice more, each time on a fresh deploy, so the start order gave the same End.X SIDs each time. failover's last run: backup in 0.41 s, converged in 9.3 s, 2 packets of 1009 lost, the longest outage 10 ms.
+
 ## The catalog's SRv6 entries
 
 Each SRv6 entry of the fault catalog (`ISIS::Fault`, isis `docs/protocol-testing.md`) was put in s1's own LSP through isis4r-sim's HTTP API, and cleared after. Each goes on a locator of its own, `fc00:f:N::/48`, where N is a count of the faults s1 has injected. routescope's `sim: fault` step does not pass `locator`, so a scenario cannot name the locator ahead. These were measured by hand through routescope's API, on r4 (isisd, s1's neighbour) and f2 (FRR 10.7.1), on 2026-11-30. A scenario waits for `sim: fault` to take `locator`.
