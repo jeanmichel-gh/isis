@@ -3,8 +3,9 @@
 require_relative "topology_lab"
 
 # TI-LFA's topologies over SRv6 (ISIS::Fault.srv6_topologies) on real
-# routers, as TopologyLab runs them with +srv6+: a network namespace per
-# system, isisd at each with SRv6 and no SR-MPLS, the locator
+# routers, as TopologyLab runs them with +srv6+ but with no forwarding: a
+# network namespace per system, isisd at each with SRv6 and no SR-MPLS,
+# installing nothing in the kernel, the locator
 # fc00:0:N::/48 and 2001:db8:ff::N/128, and the PLR either isisd or
 # FRR's isisd. A system the entry names in no_decap sends no End.DT6.
 #
@@ -31,7 +32,7 @@ class Srv6TopologyLab < TopologyLab
     deadline = Time.now + timeout
     readings = []
     while Time.now < deadline
-      if wait_for(deadline - Time.now) { flooded? && (loopbacks - plr_prefixes6).empty? && sids_installed? }
+      if wait_for(deadline - Time.now) { flooded? && (loopbacks - plr_prefixes6).empty? }
         first = srv6_repair
         sleep 3
         second = srv6_repair
@@ -52,14 +53,6 @@ class Srv6TopologyLab < TopologyLab
   def plr_prefixes6
     if @plr_kind == :frr then frr_routes6("show isis route json").map { _1["prefix"] }
     else isisd(plr, "show.routes").map { _1["prefix"] }
-    end
-  end
-
-  # Every isisd's SIDs are in its kernel: a repair is read by its SIDs,
-  # and an End.X SID comes once the neighbour's link-local address does.
-  def sids_installed?
-    (@systems - (@plr_kind == :frr ? [plr] : [])).all? do |n|
-      isisd(n, "show.srv6")["sids"].all? { _1["kernel"] == "installed" }
     end
   end
 
@@ -114,8 +107,14 @@ class Srv6TopologyLab < TopologyLab
     Array(JSON.parse(vtysh(cmd))).flat_map { |area| Array(area.dig("level-1", "ipv6")) }
   end
 
+  # isisd computes and shows its SIDs and backups without forwarding, and
+  # the matrix reads only those, so none installs anything here; the
+  # kernel's half is test/interop/kernel_srv6_test.rb's. On CI's two CPUs,
+  # 33 isisd each putting a hundred routes and SIDs through netlink after
+  # every SPF run, beside FRR, left F, with 33 links, too little CPU to
+  # keep its adjacencies through the first flood (#169, 2026-11-30).
   def srv6_config(name)
-    c = super
+    c = super.merge("forwarding" => false)
     return c unless @entry[:no_decap].include?(name)
 
     c.merge("srv6" => c["srv6"].merge("decap" => false))
