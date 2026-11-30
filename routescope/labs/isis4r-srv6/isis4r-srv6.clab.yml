@@ -1,0 +1,200 @@
+# isis's lab for SRv6 (RFC 9352, RFC 8986, RFC 9855 7.2): six isisd and
+# two FRR 10.7.1 in a ring with a chord, an isis4r-sim behind r4, and a
+# host at each side. isis docs/design/srv6.md, step 7; ABOUT.md says
+# what each scenario checks.
+#
+#   h1 -- r1 ----10---- r2 ----10---- r3 -- h2
+#         |             |             |
+#       10|           10|           10|
+#         f1 (FRR)      |             f2 (FRR, uSID)
+#   1000 v ^ 10         |      1000 v ^ 10
+#         r6 ----10---- r5 ----10---- r4 -- s1 -- grid (simulated)
+#
+#   rN  fc00:0:N::/48, 2001:db8:ff::N/128, 10.255.0.N/32, SRGB 2N000
+#   f1  fc00:0:7::/48  f2 fc00:0:8::/48 uSID   s1 fc00:0:9::/48
+#   grid r1c1 fc00:0:101::/48 ... r2c2 fc00:0:202::/48
+#   h1  2001:db8:1::2 and ::22 behind r1, h2 2001:db8:3::2 and ::22 behind r3
+#
+# Links 10.0.AB.0/30 between rA and rB, f1 as 7, f2 as 8, s1 as 9;
+# IPv6 on the links is link-local only. Every metric is 10 but two, and
+# those one way: f1 toward r6 and f2 toward r4 send 1000, r6 and r4 send
+# 10 back. So with r1-r2 down, r1's P is f1 and its Q r6; with r2-r3
+# down, r3's P is f2 and its Q r4. Each repair crosses an FRR End.X
+# SID and ends on an isisd End.DT6, since FRR sends none (RFC 9855 7.2).
+#
+# Every isisd link has `ti_lfa: node`. r1 and r3 start 15 s after the
+# others, so f1's adjacency to r6 and f2's to r4 come up first, and
+# FRR's End.X functions are the same on every start. r6's link to f1
+# has no End.X SID (`end_x: false`), so r6's only one, toward r5, is
+# function 2.
+#
+# Each isisd node makes the dummy sr0, where its End and End.DT6 SIDs
+# sit, and sets `ip sr tunsrc` to its loopback, the outer source of its
+# backups; each FRR node makes sr0, where FRR puts its End SID.
+#
+# h1 and h2 send their ::22 to each other over a SID list of their own
+# (`ip -6 route ... encap seg6`), since isisd builds no SR policy:
+#   h1 to h2: f1's End, r6's End.X to r5, r3's End.DT6
+#   h2 to h1: r4's End, f1's End.X to r1, r1's End.DT6
+#
+# Images: isis4r:latest, built in an isis checkout beside datalink-socket
+# and bfd4r, and FRR:
+#   docker build -t isis4r --build-context datalink-socket=../datalink-socket --build-context bfd4r=../bfd4r .
+#   docker pull quay.io/frrouting/frr:10.7.1
+#   sudo containerlab deploy -t isis4r-srv6.clab.yml
+name: isis4r-srv6
+
+topology:
+  defaults:
+    labels: { routescope.protocols: isis }
+  nodes:
+    # r1 starts 15 s after the others: see the header.
+    r1:
+      kind: linux
+      image: isis4r:latest
+      binds: [r1:/etc/isis4r]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2 eth3; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.12.1/30 dev eth1; ip addr add 10.0.17.1/30 dev eth2; ip -6 addr add 2001:db8:1::1/64 dev eth3;
+        ip addr add 10.255.0.1/32 dev lo; ip -6 addr add 2001:db8:ff::1/128 dev lo; ip route del default dev eth0 2>/dev/null;
+        ip link add sr0 type dummy; ip link set sr0 up; ip sr tunsrc set 2001:db8:ff::1;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv6/conf/all/forwarding;
+        echo 100000 > /proc/sys/net/mpls/platform_labels;
+        sleep 15; exec isisd -c /etc/isis4r/isisd.yml -l -"
+    r2:
+      kind: linux
+      image: isis4r:latest
+      binds: [r2:/etc/isis4r]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2 eth3; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.12.2/30 dev eth1; ip addr add 10.0.23.1/30 dev eth2; ip addr add 10.0.25.1/30 dev eth3;
+        ip addr add 10.255.0.2/32 dev lo; ip -6 addr add 2001:db8:ff::2/128 dev lo; ip route del default dev eth0 2>/dev/null;
+        ip link add sr0 type dummy; ip link set sr0 up; ip sr tunsrc set 2001:db8:ff::2;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv6/conf/all/forwarding;
+        echo 100000 > /proc/sys/net/mpls/platform_labels;
+        exec isisd -c /etc/isis4r/isisd.yml -l -"
+    # r3 starts 15 s after the others: see the header.
+    r3:
+      kind: linux
+      image: isis4r:latest
+      binds: [r3:/etc/isis4r]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2 eth3; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.23.2/30 dev eth1; ip addr add 10.0.38.1/30 dev eth2; ip -6 addr add 2001:db8:3::1/64 dev eth3;
+        ip addr add 10.255.0.3/32 dev lo; ip -6 addr add 2001:db8:ff::3/128 dev lo; ip route del default dev eth0 2>/dev/null;
+        ip link add sr0 type dummy; ip link set sr0 up; ip sr tunsrc set 2001:db8:ff::3;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv6/conf/all/forwarding;
+        echo 100000 > /proc/sys/net/mpls/platform_labels;
+        sleep 15; exec isisd -c /etc/isis4r/isisd.yml -l -"
+    r4:
+      kind: linux
+      image: isis4r:latest
+      binds: [r4:/etc/isis4r]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2 eth3; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.48.1/30 dev eth1; ip addr add 10.0.45.1/30 dev eth2; ip addr add 10.0.49.1/30 dev eth3;
+        ip addr add 10.255.0.4/32 dev lo; ip -6 addr add 2001:db8:ff::4/128 dev lo; ip route del default dev eth0 2>/dev/null;
+        ip link add sr0 type dummy; ip link set sr0 up; ip sr tunsrc set 2001:db8:ff::4;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv6/conf/all/forwarding;
+        echo 100000 > /proc/sys/net/mpls/platform_labels;
+        exec isisd -c /etc/isis4r/isisd.yml -l -"
+    r5:
+      kind: linux
+      image: isis4r:latest
+      binds: [r5:/etc/isis4r]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2 eth3; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.45.2/30 dev eth1; ip addr add 10.0.56.1/30 dev eth2; ip addr add 10.0.25.2/30 dev eth3;
+        ip addr add 10.255.0.5/32 dev lo; ip -6 addr add 2001:db8:ff::5/128 dev lo; ip route del default dev eth0 2>/dev/null;
+        ip link add sr0 type dummy; ip link set sr0 up; ip sr tunsrc set 2001:db8:ff::5;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv6/conf/all/forwarding;
+        echo 100000 > /proc/sys/net/mpls/platform_labels;
+        exec isisd -c /etc/isis4r/isisd.yml -l -"
+    r6:
+      kind: linux
+      image: isis4r:latest
+      binds: [r6:/etc/isis4r]
+      entrypoint: sh
+      cmd: >-
+        -c "for i in eth1 eth2; do until ip link show $i >/dev/null 2>&1; do sleep 0.2; done; done;
+        ip addr add 10.0.56.2/30 dev eth1; ip addr add 10.0.67.1/30 dev eth2;
+        ip addr add 10.255.0.6/32 dev lo; ip -6 addr add 2001:db8:ff::6/128 dev lo; ip route del default dev eth0 2>/dev/null;
+        ip link add sr0 type dummy; ip link set sr0 up; ip sr tunsrc set 2001:db8:ff::6;
+        echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv6/conf/all/forwarding;
+        echo 100000 > /proc/sys/net/mpls/platform_labels;
+        exec isisd -c /etc/isis4r/isisd.yml -l -"
+    # s1 simulates a grid; the same image as the routers, told apart by
+    # its command and its labels.
+    s1:
+      kind: linux
+      image: isis4r:latest
+      labels:
+        routescope.kind: isis4r-sim
+        routescope.protocols: isis
+      binds: [s1:/lab]
+      entrypoint: sh
+      cmd: >-
+        -c "until ip link show eth1 >/dev/null 2>&1; do sleep 0.2; done;
+        ip addr add 10.0.49.2/30 dev eth1; ip addr add 10.255.0.9/32 dev lo;
+        ip route del default dev eth0 2>/dev/null;
+        exec isis4r-sim -c /lab/sim.yml -l -"
+    f1:
+      kind: linux
+      image: quay.io/frrouting/frr:10.7.1
+      binds: [f1:/etc/frr]
+      exec:
+        - sh -c "ip route del default dev eth0 2>/dev/null || true"
+        - sysctl -qw net.ipv6.conf.all.forwarding=1 net.mpls.platform_labels=100000 net.mpls.conf.eth1.input=1 net.mpls.conf.eth2.input=1
+        - ip link add sr0 type dummy
+        - ip link set sr0 up
+    f2:
+      kind: linux
+      image: quay.io/frrouting/frr:10.7.1
+      binds: [f2:/etc/frr]
+      exec:
+        - sh -c "ip route del default dev eth0 2>/dev/null || true"
+        - sysctl -qw net.ipv6.conf.all.forwarding=1 net.mpls.platform_labels=100000 net.mpls.conf.eth1.input=1 net.mpls.conf.eth2.input=1
+        - ip link add sr0 type dummy
+        - ip link set sr0 up
+    h1:
+      kind: linux
+      image: isis4r:latest
+      labels: { routescope.kind: linux }
+      entrypoint: sleep
+      cmd: infinity
+      exec:
+        - ip -6 addr add 2001:db8:1::2/64 dev eth1 nodad
+        - ip -6 addr add 2001:db8:1::22/64 dev eth1 nodad
+        - ip -6 route add default via 2001:db8:1::1 dev eth1
+        - ip sr tunsrc set 2001:db8:1::22
+        - ip -6 route add 2001:db8:3::22/128 encap seg6 mode encap segs fc00:0:7::,fc00:0:6:2::,fc00:0:3:1:: dev eth1 via 2001:db8:1::1
+    h2:
+      kind: linux
+      image: isis4r:latest
+      labels: { routescope.kind: linux }
+      entrypoint: sleep
+      cmd: infinity
+      exec:
+        - ip -6 addr add 2001:db8:3::2/64 dev eth1 nodad
+        - ip -6 addr add 2001:db8:3::22/64 dev eth1 nodad
+        - ip -6 route add default via 2001:db8:3::1 dev eth1
+        - ip sr tunsrc set 2001:db8:3::22
+        - ip -6 route add 2001:db8:1::22/128 encap seg6 mode encap segs fc00:0:4::,fc00:0:7:2::,fc00:0:1:1:: dev eth1 via 2001:db8:3::1
+  links:
+    - endpoints: ["r1:eth1", "r2:eth1"]
+    - endpoints: ["r1:eth2", "f1:eth1"]
+    - endpoints: ["r1:eth3", "h1:eth1"]
+    - endpoints: ["r2:eth2", "r3:eth1"]
+    - endpoints: ["r2:eth3", "r5:eth3"]
+    - endpoints: ["r3:eth2", "f2:eth1"]
+    - endpoints: ["r3:eth3", "h2:eth1"]
+    - endpoints: ["r4:eth1", "f2:eth2"]
+    - endpoints: ["r4:eth2", "r5:eth1"]
+    - endpoints: ["r4:eth3", "s1:eth1"]
+    - endpoints: ["r5:eth2", "r6:eth1"]
+    - endpoints: ["r6:eth2", "f1:eth2"]
