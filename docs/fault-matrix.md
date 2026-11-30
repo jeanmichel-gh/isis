@@ -4,7 +4,7 @@ What isisd and FRR's isisd do with each entry of the fault catalog
 (`ISIS::Fault`, `docs/protocol-testing.md`), beside what the RFC
 expects. As bfd4r's and vtep4r's `docs/fault-matrix.md`.
 
-**Generated** by `rake fault_matrix` on 2026-11-29, Linux 7.0.0-1020-azure,
+**Generated** by `rake fault_matrix` on 2026-11-30, Linux 7.0.0-1020-azure,
 isis4r 0.1.0, Ruby 3.3.14, FRR 10.5.1. Do not edit it by hand; run again, as root:
 
 ```sh
@@ -153,6 +153,41 @@ isisd reports `behavior_unknown` on the gaps channel: isis4r has no
 code for behaviour 125, and RFC 9352 7.2 and 8.1 have a receiver
 ignore a behaviour it does not know, as isisd does.
 
+## SRv6 topologies
+
+`test/interop/frr_srv6_ti_lfa_test.rb`, the topologies above on real
+routers in network namespaces with SRv6 and no SR-MPLS: isisd at
+every system with the locator `fc00:0:N::/48`, the PLR isisd or FRR
+with the same. A cell says the PLR's backup to D's IPv6 loopback,
+each SID named by the system that owns it. The expected lists were
+written by hand (`ISIS::Fault::SRV6_TI_LFA`) from RFC 9855 7.2,
+which leaves out P's End SID before P's End.X SID, and two rules
+measured in the kernel, which the RFC does not give: the list ends
+in Q's End.DT6, and the kernel routes the packet by its first SID,
+so the PLR's own route to that SID must avoid the failure.
+`ti_lfa_srv6_no_decap_sid` is SRv6's own: its Q sends no End.DT6.
+On `ti_lfa_neighbor` a backup through N with no SID agrees too, as
+5.1's repair list is empty; isisd sends N's End.DT6 there all the
+same, as on every list.
+
+| Entry | What | RFC expects | isisd | FRR isisd |
+| --- | --- | --- | --- | --- |
+| `ti_lfa_neighbor` | the neighbor on the post-convergence path is in P and Q: no segment | via N: End.DT6(N) | via N: End.DT6(N) | via N: no SID |
+| `ti_lfa_pq_node` | B is in A's P-space and in Q(D): B's Node-SID | via A: End.DT6(B) | via A: End.DT6(B) | **no backup** |
+| `ti_lfa_p_and_q_adjacent` | P is B, Q is D, adjacent: B's Node-SID then B's Adj-SID to D | via A: End.X(B-D), End.DT6(D) | via A: End.X(B-D), End.DT6(D) | **no backup** |
+| `ti_lfa_figure_1` | RFC 9855 Figure 1, node N1 fails: P R1 and Q R3 apart | via N2: End(N2), End.X(R1-R2), End.X(R2-R3), End.DT6(R3) | via N2: End(N2), End.X(R1-R2), End.X(R2-R3), End.DT6(R3) | **no backup** |
+| `ti_lfa_figure_2` | RFC 9855 Figure 2, R2 protects against node R3: Adj-SIDs R7-R8 and R8-R4 | unprotected, first_sid_through_failure | unprotected, first_sid_through_failure | no backup |
+| `ti_lfa_no_path` | the failure cuts the destination off | unprotected, no_path | unprotected, no_path | no backup |
+| `ti_lfa_ecmp` | another primary first hop survives: no repair list | ECMP | ECMP | no backup |
+| `ti_lfa_overload` | the only other path crosses B, overloaded: no transit, so no repair | unprotected, no_path | unprotected, no_path | no backup |
+| `ti_lfa_too_deep` | P and Q 30 hops apart: 31 labels, past the kernel's 30 | via A0: End.X(A0-A1), End.X(A1-A2), ... End.DT6(A30) (31 SIDs) | via A0: End.X(A0-A1), End.X(A1-A2), ... End.DT6(A30) (31 SIDs) | **no backup** |
+| `ti_lfa_srv6_no_decap_sid` | B is P and Q, as in ti_lfa_pq_node, but sends no End.DT6: no repair | unprotected, no_decap_sid | unprotected, no_decap_sid | no backup |
+
+On `ti_lfa_figure_2`, R2's route to R7's locator, and to every SID
+of R7's, crosses R3, the node that failed, so no first SID can carry
+the repair. On `ti_lfa_too_deep` the 31 SIDs fit the kernel's
+H.Encaps depth of 127.
+
 ## Packets at the PLR
 
 `test/interop/kernel_ti_lfa_test.rb`, on `ti_lfa_pq_node`. The PLR's
@@ -176,4 +211,4 @@ known gap of isisd: a label route has no backup in the kernel
 The catalog's behaviours act over time and are not in the matrix.
 `test/unit/sim/behaviour_test.rb` runs each against a PLR.
 
-Differs from the RFC: `fad_subtlv_twice` (FRR isisd), `fad_split_differs` (FRR isisd), `fad_split_subtlv_twice` (FRR isisd), `fad_s_bit` (FRR isisd), `fad_eag_length` (FRR isisd), `locator_size_invalid` (FRR isisd), `prefix_sid_vl_invalid` (FRR isisd), `algorithm_not_advertised` (FRR isisd), `packet_prefix_sid` (isisd), `packet_ip` (FRR isisd), `packet_prefix_sid` (FRR isisd), `ti_lfa_figure_1` (FRR isisd), `ti_lfa_figure_2` (FRR isisd), `ti_lfa_too_deep` (FRR isisd), `ti_lfa_pq_node` (FRR isisd), `fa_last_resort` (FRR isisd), `fa_priority` (FRR isisd), `fa_exclude_srlg` (FRR isisd), `fa_delay` (FRR isisd), `fa_te_metric` (FRR isisd), `fa_link_no_metric` (FRR isisd), `fa_system_id_tie` (FRR isisd).
+Differs from the RFC: `fad_subtlv_twice` (FRR isisd), `fad_split_differs` (FRR isisd), `fad_split_subtlv_twice` (FRR isisd), `fad_s_bit` (FRR isisd), `fad_eag_length` (FRR isisd), `locator_size_invalid` (FRR isisd), `prefix_sid_vl_invalid` (FRR isisd), `algorithm_not_advertised` (FRR isisd), `packet_ip` (FRR isisd), `packet_prefix_sid` (FRR isisd), `packet_prefix_sid` (isisd), `ti_lfa_too_deep` (FRR isisd), `ti_lfa_figure_2` (FRR isisd), `ti_lfa_figure_1` (FRR isisd), `ti_lfa_pq_node` (FRR isisd), `fa_te_metric` (FRR isisd), `fa_link_no_metric` (FRR isisd), `fa_delay` (FRR isisd), `fa_system_id_tie` (FRR isisd), `fa_priority` (FRR isisd), `fa_last_resort` (FRR isisd), `fa_exclude_srlg` (FRR isisd), `ti_lfa_figure_1` (FRR isisd), `ti_lfa_p_and_q_adjacent` (FRR isisd), `ti_lfa_too_deep` (FRR isisd), `ti_lfa_pq_node` (FRR isisd).

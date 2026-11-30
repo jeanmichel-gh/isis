@@ -44,8 +44,35 @@ class TestProtocolTestingDoc < Minitest::Test
 
   def test_every_topology_with_its_repair_and_no_other
     ISIS::Fault.topologies.each { |e| assert_includes DOC, self.class.topology_row(e), e[:name] }
-    listed = DOC.scan(/^\| `(ti_lfa_\w+)` \|/).flatten.map(&:to_sym)
+    listed = section("TI-LFA's topologies").scan(/^\| `(ti_lfa_\w+)` \|/).flatten.map(&:to_sym)
     assert_equal ISIS::Fault.topology_names, listed
+  end
+
+  # The text of the section under +heading+.
+  def section(heading) = DOC[/^### #{Regexp.escape(heading)}\n(.*?)(?=^##)/m, 1] || flunk("no section #{heading}")
+
+  # TI-LFA's topologies over SRv6: each with its failure and the SIDs it
+  # expects, written as the table writes them.
+  def self.sid_text(sid) = { end: "End(%s)", end_x: "End.X(%s-%s)", decap: "End.DT6(%s)" }.fetch(sid[0]) % sid[1..]
+
+  def self.srv6_repair_text(x)
+    return "unprotected, `#{x[:unprotected]}`" if x[:unprotected]
+    return "ECMP" if x[:ecmp]
+
+    sids = x[:sids].map { sid_text(_1) }
+    sids = [sids[0], "...", *sids.last(2), "#{sids.size} SIDs"] if sids.size > 6
+    "`#{x[:case]}` via #{x[:first_hop]}: #{sids.join(', ')}"
+  end
+
+  def self.srv6_topology_row(e)
+    "| `#{e[:name]}` | #{e[:failure][0]} #{e[:failure][1]} at #{e[:plr]}, to #{e[:destination]} | " \
+      "#{srv6_repair_text(e[:srv6])} |"
+  end
+
+  def test_every_srv6_topology_and_no_other
+    ISIS::Fault.srv6_topologies.each { |e| assert_includes DOC, self.class.srv6_topology_row(e), e[:name] }
+    listed = section("TI-LFA's topologies over SRv6").scan(/^\| `(ti_lfa_\w+)` \|/).flatten.map(&:to_sym)
+    assert_equal ISIS::Fault.srv6_topology_names, listed
   end
 
   # The flex-algo topologies: each with its section, what it builds and

@@ -312,6 +312,68 @@ module ISIS
          repair: { link: "F", case: :neighbor, first_hop: "B", segments: [] }, base_repair: "A" }]
     ].freeze
 
+    # TI-LFA's topologies again over SRv6 (docs/design/srv6.md, "3.
+    # Negative tests" and "TI-LFA over SRv6"): for each entry of
+    # TOPOLOGIES but ti_lfa_one_way, the repair to D's IPv6 loopback when
+    # every system runs SRv6 with no SR-MPLS. A SID is [:end, X], X's End
+    # SID; [:end_x, X, Y], X's End.X SID to Y; or [:decap, X], X's
+    # End.DT6. Written by hand, never computed, from three rules:
+    #
+    # 1. RFC 9855 section 7.2: the same P, Q and segments as SR-MPLS, and
+    #    "no need for preceding an Adjacency SID with a Prefix-SID", so
+    #    P's End SID goes before P's End.X SID.
+    # 2. The list ends in Q's End.DT6. The RFC says nothing of the last
+    #    SID; the kernel drops an End with an IPv6 packet inside and takes
+    #    no USD flavor (measured, the design's "Measured in the kernel").
+    #    So Q's End SID goes before its End.DT6 too.
+    # 3. The kernel routes the packet by its first SID alone (measured,
+    #    "Step 5's gate"), so the PLR's own route to the first SID must
+    #    avoid the failure; if not, the first hop's End SID goes first,
+    #    when the route to that avoids it, or there is no repair,
+    #    :first_sid_through_failure. The RFC says nothing of this either.
+    #
+    # The depth is the kernel's H.Encaps MSD, 127, so ti_lfa_too_deep's
+    # 31 SIDs fit. ti_lfa_one_way stays out, as on real routers: two of
+    # them report a link both ways or neither.
+    SRV6_TI_LFA = {
+      # The empty list of 5.1 becomes N's End.DT6 alone, by rule 2.
+      ti_lfa_neighbor: { case: :neighbor, first_hop: "N", sids: [[:decap, "N"]] },
+      # B's Node-SID becomes B's End SID, dropped before B's End.DT6.
+      ti_lfa_pq_node: { case: :pq_node, first_hop: "A", sids: [[:decap, "B"]] },
+      ti_lfa_p_and_q_adjacent: { case: :p_and_q_adjacent, first_hop: "A", sids: [[:end_x, "B", "D"], [:decap, "D"]] },
+      # S reaches R1's locator at 2 by N1 and by N2, an ECMP through the
+      # failed node, so by rule 3 N2's End SID goes first; S-N2 is 1.
+      ti_lfa_figure_1: { case: :p_and_q_apart, first_hop: "N2",
+                         sids: [[:end, "N2"], [:end_x, "R1", "R2"], [:end_x, "R2", "R3"], [:decap, "R3"]] },
+      # R2 reaches R7's locator through R3, the failed node, at 2 against
+      # the direct link's 1000; R7's End SID goes the same way. Rule 3.
+      ti_lfa_figure_2: { unprotected: :first_sid_through_failure },
+      ti_lfa_no_path: { unprotected: :no_path },
+      # A survives as a primary next hop: no repair list, as for SR-MPLS.
+      ti_lfa_ecmp: { ecmp: true },
+      ti_lfa_overload: { unprotected: :no_path },
+      # P is A0, the first hop, Q is A30: 30 End.X SIDs along the chain,
+      # then A30's End.DT6, 31 SIDs, under 127. S reaches A0 directly.
+      ti_lfa_too_deep: { case: :p_and_q_apart, first_hop: "A0",
+                         sids: (0...TOO_DEEP_CHAIN).map { |i| [:end_x, "A#{i}", "A#{i + 1}"] } +
+                               [[:decap, "A#{TOO_DEEP_CHAIN}"]] }
+    }.freeze
+
+    # SRv6's own topologies, written as TOPOLOGIES are, with srv6 the
+    # repair as SRV6_TI_LFA writes it and no_decap the systems that send
+    # no End.DT6 (decap: false), as FRR does. expect is SR-MPLS's repair,
+    # for the same graph. The design names three; the other two are
+    # elsewhere: Q the destination's own node is ti_lfa_p_and_q_adjacent,
+    # protected since step 5 by a local route at Q, and a repair through
+    # a uSID node waits for uSID, step 9.
+    SRV6_TOPOLOGIES = [
+      [:ti_lfa_srv6_no_decap_sid, "B is P and Q, as in ti_lfa_pq_node, but sends no End.DT6: no repair",
+       "RFC 9855 7.2", { links: [%w[S F 1], %w[F D 1], %w[S A 1], %w[A B 1], %w[B D 3]], no_decap: ["B"] },
+       "S", [:link, "F"], "D",
+       { case: :pq_node, first_hop: "A", p: "B", q: "B", segments: [[:node, "B"]] },
+       { unprotected: :no_decap_sid }]
+    ].freeze
+
     # The third group: packets that reach the PLR while it repairs, sent by
     # a host behind it. Each entry: [name, description, rfc, what is sent,
     # expect]. What is sent: :ip, an IPv4 UDP packet to the destination;
@@ -583,9 +645,27 @@ module ISIS
       end
     end
 
+    # TI-LFA's topologies over SRv6: each TOPOLOGIES entry SRV6_TI_LFA
+    # names, then SRv6's own.
+    def srv6_topology_names = SRV6_TI_LFA.keys + SRV6_TOPOLOGIES.map(&:first)
+
+    # The same, as Hashes: a topology's, with no_decap, the systems that
+    # send no End.DT6, and srv6, the repair over SRv6.
+    def srv6_topologies
+      base = topologies.filter_map { |e| (r = SRV6_TI_LFA[e[:name]]) && e.merge(no_decap: [], srv6: r) }
+      base + SRV6_TOPOLOGIES.map do |name, description, rfc, topology, plr, failure, destination, expect, srv6|
+        { name: name, description: description, rfc: rfc, links: topology[:links],
+          overloaded: topology.fetch(:overloaded, []), no_decap: topology.fetch(:no_decap, []), plr: plr,
+          failure: failure, destination: destination, expect: expect, srv6: srv6 }
+      end
+    end
+
+    # A topology entry by name, TOPOLOGIES' or SRv6's own; an SRv6 one
+    # has srv6 and no_decap.
     def topology(name)
-      topologies.find { |e| e[:name] == name } or
-        raise ArgumentError, "unknown topology #{name.inspect}; the topologies are #{topology_names.join(', ')}"
+      topologies.find { |e| e[:name] == name } || srv6_topologies.find { |e| e[:name] == name } or
+        raise ArgumentError, "unknown topology #{name.inspect}; the topologies are " \
+                             "#{(topology_names | srv6_topology_names).join(', ')}"
     end
 
     # The systems of a topology entry, in the order they are numbered:

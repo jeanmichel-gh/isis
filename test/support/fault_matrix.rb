@@ -13,15 +13,16 @@ require "fileutils"
 # docs/fault-matrix.md from the lines (FaultMatrix.render). Nothing is
 # measured twice: the matrix is what the interop tests found.
 #
-# Six groups, as the catalog's: SR data (frr_sr_fault_test.rb), the
+# Seven groups, as the catalog's: SR data (frr_sr_fault_test.rb), the
 # topologies (frr_ti_lfa_test.rb), the packets at the PLR
 # (kernel_ti_lfa_test.rb), flex-algo's data (frr_flex_fault_test.rb),
-# flex-algo's topologies (frr_flex_algo_topology_test.rb) and SRv6's
-# data (frr_srv6_fault_test.rb). The behaviours act over time and are
-# not in it.
+# flex-algo's topologies (frr_flex_algo_topology_test.rb), SRv6's
+# data (frr_srv6_fault_test.rb) and TI-LFA's topologies over SRv6
+# (frr_srv6_ti_lfa_test.rb). The behaviours act over time and are not
+# in it.
 module FaultMatrix
   RECEIVERS = { isisd: "isisd", frr: "FRR isisd" }.freeze
-  GROUPS = %i[sr topology packet flex flex_topology srv6].freeze
+  GROUPS = %i[sr topology packet flex flex_topology srv6 srv6_topology].freeze
 
   module_function
 
@@ -319,6 +320,46 @@ module FaultMatrix
     "route it, read it, #{more.join(', ')}"
   end
 
+  # --- TI-LFA's topologies over SRv6 ------------------------------------
+
+  # A SID as Fault::SRV6_TI_LFA writes it, in words.
+  def sid_text(sid)
+    kind, x, y = sid
+    case kind
+    when :end then "End(#{x})"
+    when :end_x then "End.X(#{x}-#{y})"
+    when :decap then "End.DT6(#{x})"
+    else "SID #{x}"
+    end
+  end
+
+  # A repair as Srv6TopologyLab#srv6_repair reads it, in words.
+  def srv6_repair_text(r)
+    return "none" if r.nil?
+    return "no backup" if r[:none]
+    return "unprotected, #{r[:unprotected]}" if r[:unprotected]
+    return "ECMP" if r[:ecmp]
+
+    sids = r[:sids].size > 6 ? "#{r[:sids].first(2).map { sid_text(_1) }.join(', ')}, ... " \
+                               "#{sid_text(r[:sids].last)} (#{r[:sids].size} SIDs)" : r[:sids].map { sid_text(_1) }.join(", ")
+    "via #{r[:first_hop]}: #{sids.empty? ? 'no SID' : sids}"
+  end
+
+  # Whether +got+ is the entry's repair over SRv6: its first hop and
+  # SIDs; for no repair or ECMP, no backup also agrees. Where the
+  # neighbour is P and Q, no SID through it agrees too: RFC 9855 5.1's
+  # repair list is empty, and End.DT6 there is isisd's choice.
+  def srv6_topology_cell(got, expected)
+    agrees = if expected[:unprotected] || expected[:ecmp]
+               got == expected || got == { none: true }
+             elsif expected[:case] == :neighbor && got&.dig(:sids) == []
+               got[:first_hop] == expected[:first_hop]
+             else
+               got&.slice(:first_hop, :sids) == expected.slice(:first_hop, :sids)
+             end
+    cell(srv6_repair_text(got), agrees)
+  end
+
   # --- The document ----------------------------------------------------
 
   def expect_text(entry, group)
@@ -333,6 +374,7 @@ module FaultMatrix
     when :srv6
       rfc = entry[:rfc][/RFC (\d+) section ([\d.]+)/] && "RFC #{$1} #{$2}"
       "#{srv6_expect_text(entry[:name])} (#{rfc})"
+    when :srv6_topology then srv6_repair_text(entry[:srv6])
     end
   end
 
@@ -451,6 +493,31 @@ module FaultMatrix
       isisd reports `behavior_unknown` on the gaps channel: isis4r has no
       code for behaviour 125, and RFC 9352 7.2 and 8.1 have a receiver
       ignore a behaviour it does not know, as isisd does.
+
+      ## SRv6 topologies
+
+      `test/interop/frr_srv6_ti_lfa_test.rb`, the topologies above on real
+      routers in network namespaces with SRv6 and no SR-MPLS: isisd at
+      every system with the locator `fc00:0:N::/48`, the PLR isisd or FRR
+      with the same. A cell says the PLR's backup to D's IPv6 loopback,
+      each SID named by the system that owns it. The expected lists were
+      written by hand (`ISIS::Fault::SRV6_TI_LFA`) from RFC 9855 7.2,
+      which leaves out P's End SID before P's End.X SID, and two rules
+      measured in the kernel, which the RFC does not give: the list ends
+      in Q's End.DT6, and the kernel routes the packet by its first SID,
+      so the PLR's own route to that SID must avoid the failure.
+      `ti_lfa_srv6_no_decap_sid` is SRv6's own: its Q sends no End.DT6.
+      On `ti_lfa_neighbor` a backup through N with no SID agrees too, as
+      5.1's repair list is empty; isisd sends N's End.DT6 there all the
+      same, as on every list.
+
+      #{head}
+      #{rows.call(:srv6_topology, ISIS::Fault.srv6_topologies, ->(e) { e[:description] }).join("\n")}
+
+      On `ti_lfa_figure_2`, R2's route to R7's locator, and to every SID
+      of R7's, crosses R3, the node that failed, so no first SID can carry
+      the repair. On `ti_lfa_too_deep` the 31 SIDs fit the kernel's
+      H.Encaps depth of 127.
 
       ## Packets at the PLR
 

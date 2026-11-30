@@ -29,6 +29,23 @@ class TestSocketTransport < Minitest::Test
     assert_equal sent.encode.unpack1("H*"), got.encode.unpack1("H*")
   end
 
+  # A timeout of 0 takes a frame that is already waiting. datalink's
+  # Linux backend reads nothing with a recv_timeout of 0 or less, and
+  # raises TimeoutError at once (backends/linux.rb, recv), which this
+  # socket does as it did: so the transport must never give it 0.
+  def test_a_timeout_of_zero_takes_a_waiting_frame
+    linux = Object.new
+    linux.define_singleton_method(:recv_timeout=) { |t| @t = t }
+    linux.define_singleton_method(:recv) do
+      raise Datalink::TimeoutError, "no frame" unless @t.positive?
+
+      Struct.new(:frame).new(:the_frame)
+    end
+    t = ISIS::Link::SocketTransport.new(linux)
+    assert_equal :the_frame, t.receive(timeout: 0), "a frame waiting is read with a timeout of 0"
+    assert_equal ISIS::Link::SocketTransport::POLL, linux.instance_variable_get(:@t)
+  end
+
   def test_receive_answers_nil_on_timeout
     assert_nil @b.receive(timeout: 0.01)
   end
