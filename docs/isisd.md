@@ -408,6 +408,7 @@ Every method:
 | `policy.flex_algo` | `algorithm`, and any of `advertise`, `participate`, `priority`, `metric_type`, `exclude_any`, `include_any`, `include_all`, `exclude_srlg` | change a configured algorithm's FAD while running, checked as the file's `flex_algo` is; each level selects again, and the LSPs go out with the new FAD; `participate: false` stops taking part in it, `true` takes part again |
 | `link.attributes` | `interface`, and any of `affinity`, `delay`, `te_metric`, `srlg` | change an interface's link attributes for flex-algo while running, checked as the file's are; null removes one; the LSPs go out with the new ASLA, so each algorithm computes again; answers the interface's attributes |
 | `policy.ti_lfa` | `interface`, `mode` | TI-LFA on one interface while running: `off`, `link` or `node`, checked as the file's `ti_lfa` is; each level runs again, so the backups are computed, installed or withdrawn at once |
+| `policy.srv6` | `advertise`, a locator as the file's `srv6` writes one, or `withdraw`, its name | an SRv6 locator advertised or withdrawn while running, checked as the file's are; the last locator stays; the LSPs go out with it in TLV 27 and TLV 236 or without it, with its End and End.DT6 SIDs, which are installed or withdrawn with forwarding; End.X SIDs come from the first locator of algorithm 0; answers the locators |
 | `api.info` | | versions, every method, the last event number |
 | `events.subscribe` | `since` | turns the connection into a stream of events |
 | `events.unsubscribe` | | ends the stream |

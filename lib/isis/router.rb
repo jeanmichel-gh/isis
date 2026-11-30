@@ -418,6 +418,37 @@ module ISIS
       entry.to_hash
     end
 
+    # A locator advertised or withdrawn while running (policy.srv6):
+    # +params+ is { "advertise" => a locator as the file writes one } or
+    # { "withdraw" => its name }, checked as the file's are
+    # (Srv6::Local#advertise and #withdraw). The LSPs go out with the
+    # locator in TLV 27 and TLV 236, or without it, and each level runs
+    # again, so its SIDs are installed or withdrawn. Answers the locators.
+    def set_srv6(params)
+      raise ArgumentError, "policy.srv6: srv6 is not configured" unless @srv6
+
+      params = Router.symbolize(params.to_h)
+      ops = params.keys & %i[advertise withdraw]
+      unknown = params.keys - %i[advertise withdraw]
+      raise ArgumentError, "policy.srv6 takes advertise or withdraw, not #{unknown.join(', ')}" unless unknown.empty?
+      raise ArgumentError, "policy.srv6 needs one of advertise, a locator, or withdraw, its name" unless ops.size == 1
+
+      if ops == [:advertise]
+        raise ArgumentError, "policy.srv6: advertise is a locator, { name:, prefix:, structure: }" unless params[:advertise].is_a?(Hash)
+
+        l = @srv6.advertise(params[:advertise], ipv6_prefixes: @config.fetch(:ipv6_prefixes, []))
+        why = "policy.srv6 advertises #{l.name} #{l.prefix}"
+      else
+        l = @srv6.withdraw(params[:withdraw])
+        why = "policy.srv6 withdraws #{l.name} #{l.prefix}"
+      end
+      @config[:srv6] = (@config[:srv6].is_a?(Hash) ? @config[:srv6] : {}).merge(locators: @srv6.locators.map(&:to_hash))
+      @log.info(why, kind: :srv6, change: ops.first == :advertise ? :advertised : :withdrawn, locator: l.prefix)
+      @originators.each_value { _1.changed(why) }
+      @decisions.each_value { _1.changed(why) }
+      { locators: @srv6.locators.map(&:to_hash) }
+    end
+
     def redistribute=(kinds)
       @redistributions.each { |r| r.kinds = kinds }
     end
