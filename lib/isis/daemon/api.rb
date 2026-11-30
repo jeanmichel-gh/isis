@@ -74,6 +74,8 @@ module ISIS
           algorithm = p.fetch("algorithm") { raise ArgumentError, "policy.flex_algo needs algorithm" }
           a.router.set_flex_algo(algorithm, p.except("algorithm"))
         end,
+        # An SRv6 locator advertised or withdrawn (docs/design/srv6.md, 6d).
+        "policy.srv6" => ->(a, p) { a.router.set_srv6(p) },
         # An interface's affinity, delay, TE metric or SRLGs (flex-algo).
         "link.attributes" => lambda do |a, p|
           a.router.set_link_attributes(p.fetch("interface") { raise ArgumentError, "link.attributes needs interface" },

@@ -18,8 +18,9 @@ TI-LFA over SRv6, is built (#156, 2026-11-28): `Spf::Srv6Backups` and the
 `encap seg6` backups in the kernel, which takes one on carrier loss with
 isisd stopped ("Step 5's gate"). Step 6a, the injector, is built
 (#161, 2026-11-29). Step 6b, the `SRV6` entries in the fault matrix
-against FRR 10.5.1, is built (#166, 2026-11-29). Step 6c, TI-LFA's
-topologies with SRv6 SIDs, is in review. Steps 7 to 9 are not started.
+against FRR 10.5.1, is built (#166, 2026-11-29). Step 6d, `policy.srv6`,
+is built (#168, 2026-11-30). Step 6c, TI-LFA's topologies with SRv6
+SIDs, is in review. Steps 7 to 9 are not started.
 
 This is P6's IS-IS half in routescope's `docs/protocol-coverage.md`:
 "IS-IS SRv6 locators and SIDs, BGP services over SRv6. The VM's kernel
@@ -642,6 +643,7 @@ it:
   route from TLV 27 alone goes on in TLV 27 alone.
 - **`policy.srv6`** is not built here: step 3's line in "Work" names
   `show.srv6` and `show.topology` only, so it waits for a later step.
+  It is step 6d.
 
 ## Step 4's gate
 
@@ -1057,6 +1059,13 @@ calculation), and comes after them:
   or withdrawn, and a finding.
 - `policy.srv6`: a locator added or withdrawn while isisd runs, for
   scenarios. Checked as the file is.
+  Built in step 6d: `{ advertise: a locator }` or `{ withdraw: its
+  name }`, each checked as the file's `srv6` is, by the same code
+  (`Srv6::Local.locator` and `.check`). The last locator is not
+  withdrawn: `srv6` needs one. A locator advertised gives End and
+  End.DT6 SIDs; End.X SIDs come from the first of algorithm 0, so
+  withdrawing that one moves them to the next. Each is an event of
+  kind `srv6`, `advertised` or `withdrawn`.
 - `api.info` lists the new methods; routescope greys what an older
   isisd lacks.
 - `isis-cli show srv6`.
@@ -1304,7 +1313,9 @@ One pull request each, in order. Each is small.
    flex-algo's 7b did, so they are apart. 6c runs them on simulated
    wires (`test/unit/fault_srv6_topology_test.rb`) and in network
    namespaces (`test/interop/frr_srv6_ti_lfa_test.rb`, the fault
-   matrix's "SRv6 topologies").
+   matrix's "SRv6 topologies"). 6d: `policy.srv6`, a locator
+   advertised or withdrawn while isisd runs, which "API and CLI" names
+   and no step did; routescope's scenarios and MCP actions ask for it.
 7. **`isis4r-srv6`.** The lab, with f1 and f2, and its scenarios.
 8. **Flex-algo locators**, after flex-algo's steps 4 and 5: locators
    and End.X SIDs per algorithm, the locator route from K's tree, TI-LFA

@@ -129,6 +129,17 @@ module ISIS
         list = Array(srv6[:locators]).each_with_index.map { |l, i| locator(l, i) }
         raise ArgumentError, "srv6 needs at least one locator" if list.empty?
 
+        check(list, ipv6_prefixes)
+        decap = srv6.fetch(:decap, true)
+        raise ArgumentError, "srv6: decap is true or false, not #{decap.inspect}" unless [true, false].include?(decap)
+
+        new(locators: list, router_id: router_id, interface: srv6.fetch(:interface, INTERFACE), decap: decap,
+            receive_policy: srv6[:receive_policy] || :rfc, no_end_x: no_end_x)
+      end
+
+      # Refuses a list of locators two of which overlap or share a name, or
+      # one of which is among +ipv6_prefixes+.
+      def self.check(list, ipv6_prefixes)
         list.combination(2).each do |a, b|
           raise ArgumentError, "srv6: locators #{a.name} (#{a.prefix}) and #{b.name} (#{b.prefix}) overlap" if a.overlaps?(b)
         end
@@ -139,11 +150,30 @@ module ISIS
           l = list.find { _1.prefix == canonical(p[:prefix]) } or next
           raise ArgumentError, "srv6: locator #{l.name} is also in ipv6_prefixes; the locator goes in TLV 236 already"
         end
-        decap = srv6.fetch(:decap, true)
-        raise ArgumentError, "srv6: decap is true or false, not #{decap.inspect}" unless [true, false].include?(decap)
+      end
 
-        new(locators: list, router_id: router_id, interface: srv6.fetch(:interface, INTERFACE), decap: decap,
-            receive_policy: srv6[:receive_policy] || :rfc, no_end_x: no_end_x)
+      # A locator advertised while running (policy.srv6), +hash+ as the
+      # file writes one and checked as the file's are, against the others
+      # and +ipv6_prefixes+. Its End and End.DT6 SIDs come with it; it
+      # gives End.X SIDs only when it is the first of algorithm 0. Answers
+      # the Locator.
+      def advertise(hash, ipv6_prefixes: [])
+        l = self.class.locator(hash, @locators.size)
+        self.class.check(@locators + [l], ipv6_prefixes)
+        @locators += [l]
+        l
+      end
+
+      # The locator named +name+ withdrawn while running (policy.srv6),
+      # with its SIDs. The last one stays: srv6 needs a locator. Answers
+      # the Locator.
+      def withdraw(name)
+        l = @locators.find { _1.name == name.to_s } or
+          raise ArgumentError, "srv6: no locator #{name}; the locators are #{@locators.map(&:name).join(', ')}"
+        raise ArgumentError, "srv6: #{l.name} is the last locator; srv6 needs one, so advertise another first" if @locators.size == 1
+
+        @locators -= [l]
+        l
       end
 
       def self.unknown(hash, keys, where)
