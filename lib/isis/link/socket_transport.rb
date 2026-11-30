@@ -19,6 +19,16 @@ module ISIS
       # What a link that is down, or gone, answers.
       LINK_DOWN = [Errno::ENETDOWN, Errno::ENXIO, Errno::ENODEV].freeze
 
+      # The shortest receive timeout given to the socket. Router#step asks
+      # for 0 to take what is already waiting; datalink-socket's Linux
+      # backend (1.0, backends/linux.rb) reads nothing then: it selects
+      # only while the time left is positive, and raises TimeoutError at
+      # once. So a router whose first interfaces had a frame each turn
+      # never read its last ones: on ti_lfa_too_deep's F, 33 interfaces,
+      # toA27 to toA30 went unread and their adjacencies expired (#169,
+      # 2026-11-30). A millisecond is enough for IO.select to look.
+      POLL = 0.001
+
       attr_reader :socket, :errors
 
       def initialize(socket)
@@ -37,10 +47,11 @@ module ISIS
 
       # The next frame, or nil if none arrived within +timeout+ seconds or
       # the link is down. With no timeout, the socket's own recv_timeout
-      # applies. A link that is down answers at once, so a caller that polls
-      # waits for its own timer, not for the socket.
+      # applies; a timeout under POLL is POLL, so 0 takes a frame that is
+      # waiting. A link that is down answers at once, so a caller that
+      # polls waits for its own timer, not for the socket.
       def receive(timeout: nil)
-        @socket.recv_timeout = timeout unless timeout.nil?
+        @socket.recv_timeout = [timeout, POLL].max unless timeout.nil?
         @socket.recv.frame
       rescue Datalink::TimeoutError
         nil
