@@ -1,0 +1,47 @@
+# A scenario for routescope's Scenarios panel (routescope docs/scenarios.md).
+name: Three SIDs each way, through isisd and FRR
+description: >
+  h1 and h2 send their ::22 addresses to each other over SID lists of
+  their own, ip -6 route encap seg6 on the host, since isisd builds no
+  SR policy. h1 to h2 is f1's End (FRR), r6's End.X to r5 (isisd), then
+  r3's End.DT6 (isisd); h2 to h1 is r4's End (isisd), f1's End.X to r1
+  (FRR), then r1's End.DT6 (isisd). So a ping between the two crosses
+  End and End.X on both makes, and End.DT6 on isisd, which FRR does not
+  advertise. A flow counts what is lost; nothing should be.
+timeout: 300
+
+steps:
+  - expect: { isis_adjacencies: { node: f1, level: 2, up: 2 } }
+    within: 120
+  - expect: { isis_adjacencies: { node: f2, level: 2, up: 2 } }
+    within: 60
+
+  # The six SIDs, in the kernels that run them.
+  - expect: { srv6_sid: { node: f1, sid: 'fc00:0:7::', kind: end, state: installed } }
+    within: 60
+  - expect: { srv6_sid: { node: r6, sid: 'fc00:0:6:2::', kind: end_x, next_hop: r5, state: installed } }
+    within: 60
+  - expect: { srv6_sid: { node: r3, sid: 'fc00:0:3:1::', kind: end_dt6, state: installed } }
+    within: 60
+  - expect: { srv6_sid: { node: r4, sid: 'fc00:0:4::', kind: end, state: installed } }
+  - expect: { srv6_sid: { node: f1, sid: 'fc00:0:7:2::', kind: end_x, next_hop: r1, state: installed } }
+  - expect: { srv6_sid: { node: r1, sid: 'fc00:0:1:1::', kind: end_dt6, state: installed } }
+  # And the routes to the locators the first SID of each list is in.
+  - expect: { srv6_locator: { node: r1, prefix: 'fc00:0:7::/48', owner: f1, state: installed } }
+    within: 60
+  - expect: { srv6_locator: { node: r3, prefix: 'fc00:0:4::/48', owner: r4, state: installed } }
+    within: 60
+
+  # Plain first, then over the lists.
+  - expect: { ping: { node: h1, from: '2001:db8:1::2', to: '2001:db8:3::2' } }
+    within: 30
+  - expect: { ping: { node: h1, from: '2001:db8:1::22', to: '2001:db8:3::22' } }
+    within: 30
+  - expect: { ping: { node: h2, from: '2001:db8:3::22', to: '2001:db8:1::22' } }
+    within: 30
+  - flow: h1
+    to: '2001:db8:3::22'
+    from: '2001:db8:1::22'
+    as: sids
+  - sleep: 5
+  - expect: { flow_lost: { flow: sids, max_lost: 0 } }

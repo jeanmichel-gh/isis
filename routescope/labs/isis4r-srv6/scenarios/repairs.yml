@@ -1,0 +1,76 @@
+# A scenario for routescope's Scenarios panel (routescope docs/scenarios.md).
+name: The SRv6 repairs on the ring
+description: >
+  The SRv6 backups isisd computes before any failure (RFC 9855 section
+  7.2), read from routescope's isis_backup and ti_lfa views. Each list
+  ends in Q's End.DT6, since the kernel drops a packet whose last SID
+  is an End; a node's End SID is left out before another of its SIDs.
+  r1's P is f1 and r3's is f2, so each repair crosses an FRR End.X
+  SID, f2's a uSID one named as its whole container. Then
+  policy.ti_lfa moves r1 to link protection and back. FRR computes no
+  SRv6 backup, so isisd is the only PLR. No pauses: a check, not a
+  lesson.
+timeout: 300
+
+steps:
+  - expect: { isis_adjacencies: { node: f1, level: 2, up: 2 } }
+    within: 120
+  - expect: { isis_adjacencies: { node: f2, level: 2, up: 2 } }
+    within: 60
+  - expect: { srv6_locator: { node: r1, prefix: 'fc00:0:202::/48', state: installed } }
+    within: 90
+
+  # r1 protects its link to r2 against node r2. To r3: P f1 and Q r4
+  # apart, f1's End.X to r6, the End.X SIDs r6-r5 and r5-r4, r4's End.DT6.
+  - expect: { isis_backup: { node: r1, prefix: '2001:db8:ff::3/128', sids: ['fc00:0:7:1::', 'fc00:0:6:2::', 'fc00:0:5:2::', 'fc00:0:4:1::'], protects: node } }
+    within: 60
+    name: r1 to r3, P f1 (FRR) and Q r4 apart (RFC 9855 5.4)
+  - expect: { isis_backup: { node: r1, prefix: '2001:db8:3::/64', sids: ['fc00:0:7:1::', 'fc00:0:6:2::', 'fc00:0:5:2::', 'fc00:0:4:1::'], protects: node } }
+    name: r1 to h2's subnet, behind r3, the same
+  - expect: { isis_backup: { node: r1, prefix: 'fc00:0:3::/48', sids: ['fc00:0:7:1::', 'fc00:0:6:2::', 'fc00:0:5:2::', 'fc00:0:4:1::'], protects: node } }
+    name: r3's locator, an IPv6 route like any other
+  - expect: { isis_backup: { node: r1, prefix: '2001:db8:ff::2/128', sids: ['fc00:0:7:1::', 'fc00:0:6:1::'], protects: link } }
+    name: r2's own prefix falls back to the link's, P f1 and Q r6 adjacent
+  - expect: { isis_backup: { node: r1, prefix: 'fc00:0:202::/48', sids: ['fc00:0:7:1::', 'fc00:0:6:1::'], protects: node } }
+    name: the grid's far corner, behind s1
+  - expect: { ti_lfa: { node: r1, unprotected: 0 } }
+
+  # r3 protects its link to r2: P f2, whose End.X to r4 is uSID.
+  - expect: { isis_backup: { node: r3, prefix: '2001:db8:ff::2/128', sids: ['fc00:0:8:1::', 'fc00:0:4:1::'], protects: link } }
+    within: 60
+    name: r3 to r2, P f2 (FRR, uSID) and Q r4 adjacent
+  - expect: { isis_backup: { node: r3, prefix: '2001:db8:1::/64', sids: ['fc00:0:8:1::', 'fc00:0:4:3::', 'fc00:0:5:3::', 'fc00:0:6:1::'], protects: node } }
+    name: r3 to h1's subnet, P f2 and Q r6 apart, around r2
+  - expect: { ti_lfa: { node: r3, unprotected: 0 } }
+
+  # r2's side: Q is P, so the list is Q's End.DT6 alone (RFC 9855 5.2).
+  - expect: { isis_backup: { node: r2, prefix: '2001:db8:1::/64', sids: ['fc00:0:6:1::'], protects: link } }
+    within: 60
+    name: r2 to h1's subnet, Q r6
+  - expect: { isis_backup: { node: r2, prefix: '2001:db8:3::/64', sids: ['fc00:0:4:1::'], protects: link } }
+    name: r2 to h2's subnet, Q r4
+
+  # Link protection on r1 while isisd runs: Q moves to r6, beside P.
+  - isis: policy.ti_lfa
+    node: r1
+    dev: eth1
+    mode: link
+  - expect: { isis_backup: { node: r1, prefix: '2001:db8:ff::3/128', sids: ['fc00:0:7:1::', 'fc00:0:6:1::'], protects: link } }
+    within: 15
+    name: r1 to r3 with link protection, P f1 and Q r6 adjacent (RFC 9855 5.3)
+  - isis: policy.ti_lfa
+    node: r1
+    dev: eth1
+    mode: "off"
+  - expect: { isis_backup: { node: r1, prefix: '2001:db8:ff::3/128', present: false } }
+    within: 15
+  - isis: policy.ti_lfa
+    node: r1
+    dev: eth1
+    mode: node
+  - expect: { isis_backup: { node: r1, prefix: '2001:db8:ff::3/128', sids: ['fc00:0:7:1::', 'fc00:0:6:2::', 'fc00:0:5:2::', 'fc00:0:4:1::'], protects: node } }
+    within: 15
+
+  # FRR 10.7.1 computes no SRv6 backup.
+  - expect: { isis_backup: { node: f1, prefix: '2001:db8:ff::3/128', present: false } }
+    name: f1 has no SRv6 backup

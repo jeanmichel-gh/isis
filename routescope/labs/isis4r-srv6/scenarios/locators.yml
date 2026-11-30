@@ -1,0 +1,161 @@
+# A scenario for routescope's Scenarios panel (routescope docs/scenarios.md).
+name: Every locator, everywhere
+description: >
+  The locators converge: every router, isisd and FRR, has a route in
+  its kernel to every other router's locator, s1's and the far corner
+  of s1's grid, and each isisd has its own SIDs in its kernel. RFC
+  9352 section 5: a receiver installs the locator. f2's locator is read
+  as uSID on f1 only: routescope knows a uSID End SID by FRR's name,
+  uN, and isisd writes the registry's, "End with NEXT-CSID". No pauses:
+  a check, not a lesson.
+timeout: 300
+
+steps:
+  # FRR first: r1 and r3 start last, and until then their isisd does
+  # not answer. f1 and f2 have both adjacencies once they have.
+  - expect: { isis_adjacencies: { node: f1, level: 2, up: 2 } }
+    within: 120
+  - expect: { isis_adjacencies: { node: f2, level: 2, up: 2 } }
+    within: 60
+  - expect: { isis_adjacencies: { node: r1, level: 2, up: 2 } }
+    within: 60
+  - expect: { isis_adjacencies: { node: r3, level: 2, up: 2 } }
+    within: 60
+  - expect: { isis_adjacencies: { node: r4, level: 2, up: 3 } }
+    within: 60
+
+
+  # r1
+  - expect: { srv6_locator: { node: r1, prefix: 'fc00:0:2::/48', owner: r2, state: installed } }
+    within: 90
+  - expect: { srv6_locator: { node: r1, prefix: 'fc00:0:3::/48', owner: r3, state: installed } }
+  - expect: { srv6_locator: { node: r1, prefix: 'fc00:0:4::/48', owner: r4, state: installed } }
+  - expect: { srv6_locator: { node: r1, prefix: 'fc00:0:5::/48', owner: r5, state: installed } }
+  - expect: { srv6_locator: { node: r1, prefix: 'fc00:0:6::/48', owner: r6, state: installed } }
+  - expect: { srv6_locator: { node: r1, prefix: 'fc00:0:7::/48', owner: f1, state: installed } }
+  - expect: { srv6_locator: { node: r1, prefix: 'fc00:0:8::/48', owner: f2, state: installed } }
+  - expect: { srv6_locator: { node: r1, prefix: 'fc00:0:9::/48', owner: s1, state: installed } }
+  - expect: { srv6_locator: { node: r1, prefix: 'fc00:0:202::/48', state: installed } }
+
+  # r2
+  - expect: { srv6_locator: { node: r2, prefix: 'fc00:0:1::/48', owner: r1, state: installed } }
+    within: 90
+  - expect: { srv6_locator: { node: r2, prefix: 'fc00:0:3::/48', owner: r3, state: installed } }
+  - expect: { srv6_locator: { node: r2, prefix: 'fc00:0:4::/48', owner: r4, state: installed } }
+  - expect: { srv6_locator: { node: r2, prefix: 'fc00:0:5::/48', owner: r5, state: installed } }
+  - expect: { srv6_locator: { node: r2, prefix: 'fc00:0:6::/48', owner: r6, state: installed } }
+  - expect: { srv6_locator: { node: r2, prefix: 'fc00:0:7::/48', owner: f1, state: installed } }
+  - expect: { srv6_locator: { node: r2, prefix: 'fc00:0:8::/48', owner: f2, state: installed } }
+  - expect: { srv6_locator: { node: r2, prefix: 'fc00:0:9::/48', owner: s1, state: installed } }
+  - expect: { srv6_locator: { node: r2, prefix: 'fc00:0:202::/48', state: installed } }
+
+  # r3
+  - expect: { srv6_locator: { node: r3, prefix: 'fc00:0:1::/48', owner: r1, state: installed } }
+    within: 90
+  - expect: { srv6_locator: { node: r3, prefix: 'fc00:0:2::/48', owner: r2, state: installed } }
+  - expect: { srv6_locator: { node: r3, prefix: 'fc00:0:4::/48', owner: r4, state: installed } }
+  - expect: { srv6_locator: { node: r3, prefix: 'fc00:0:5::/48', owner: r5, state: installed } }
+  - expect: { srv6_locator: { node: r3, prefix: 'fc00:0:6::/48', owner: r6, state: installed } }
+  - expect: { srv6_locator: { node: r3, prefix: 'fc00:0:7::/48', owner: f1, state: installed } }
+  - expect: { srv6_locator: { node: r3, prefix: 'fc00:0:8::/48', owner: f2, state: installed } }
+  - expect: { srv6_locator: { node: r3, prefix: 'fc00:0:9::/48', owner: s1, state: installed } }
+  - expect: { srv6_locator: { node: r3, prefix: 'fc00:0:202::/48', state: installed } }
+
+  # r4
+  - expect: { srv6_locator: { node: r4, prefix: 'fc00:0:1::/48', owner: r1, state: installed } }
+    within: 90
+  - expect: { srv6_locator: { node: r4, prefix: 'fc00:0:2::/48', owner: r2, state: installed } }
+  - expect: { srv6_locator: { node: r4, prefix: 'fc00:0:3::/48', owner: r3, state: installed } }
+  - expect: { srv6_locator: { node: r4, prefix: 'fc00:0:5::/48', owner: r5, state: installed } }
+  - expect: { srv6_locator: { node: r4, prefix: 'fc00:0:6::/48', owner: r6, state: installed } }
+  - expect: { srv6_locator: { node: r4, prefix: 'fc00:0:7::/48', owner: f1, state: installed } }
+  - expect: { srv6_locator: { node: r4, prefix: 'fc00:0:8::/48', owner: f2, state: installed } }
+  - expect: { srv6_locator: { node: r4, prefix: 'fc00:0:9::/48', owner: s1, state: installed } }
+  - expect: { srv6_locator: { node: r4, prefix: 'fc00:0:202::/48', state: installed } }
+
+  # r5
+  - expect: { srv6_locator: { node: r5, prefix: 'fc00:0:1::/48', owner: r1, state: installed } }
+    within: 90
+  - expect: { srv6_locator: { node: r5, prefix: 'fc00:0:2::/48', owner: r2, state: installed } }
+  - expect: { srv6_locator: { node: r5, prefix: 'fc00:0:3::/48', owner: r3, state: installed } }
+  - expect: { srv6_locator: { node: r5, prefix: 'fc00:0:4::/48', owner: r4, state: installed } }
+  - expect: { srv6_locator: { node: r5, prefix: 'fc00:0:6::/48', owner: r6, state: installed } }
+  - expect: { srv6_locator: { node: r5, prefix: 'fc00:0:7::/48', owner: f1, state: installed } }
+  - expect: { srv6_locator: { node: r5, prefix: 'fc00:0:8::/48', owner: f2, state: installed } }
+  - expect: { srv6_locator: { node: r5, prefix: 'fc00:0:9::/48', owner: s1, state: installed } }
+  - expect: { srv6_locator: { node: r5, prefix: 'fc00:0:202::/48', state: installed } }
+
+  # r6
+  - expect: { srv6_locator: { node: r6, prefix: 'fc00:0:1::/48', owner: r1, state: installed } }
+    within: 90
+  - expect: { srv6_locator: { node: r6, prefix: 'fc00:0:2::/48', owner: r2, state: installed } }
+  - expect: { srv6_locator: { node: r6, prefix: 'fc00:0:3::/48', owner: r3, state: installed } }
+  - expect: { srv6_locator: { node: r6, prefix: 'fc00:0:4::/48', owner: r4, state: installed } }
+  - expect: { srv6_locator: { node: r6, prefix: 'fc00:0:5::/48', owner: r5, state: installed } }
+  - expect: { srv6_locator: { node: r6, prefix: 'fc00:0:7::/48', owner: f1, state: installed } }
+  - expect: { srv6_locator: { node: r6, prefix: 'fc00:0:8::/48', owner: f2, state: installed } }
+  - expect: { srv6_locator: { node: r6, prefix: 'fc00:0:9::/48', owner: s1, state: installed } }
+  - expect: { srv6_locator: { node: r6, prefix: 'fc00:0:202::/48', state: installed } }
+
+  # f1 (FRR 10.7.1)
+  - expect: { srv6_locator: { node: f1, prefix: 'fc00:0:1::/48', owner: r1, state: installed } }
+    within: 90
+  - expect: { srv6_locator: { node: f1, prefix: 'fc00:0:2::/48', owner: r2, state: installed } }
+  - expect: { srv6_locator: { node: f1, prefix: 'fc00:0:3::/48', owner: r3, state: installed } }
+  - expect: { srv6_locator: { node: f1, prefix: 'fc00:0:4::/48', owner: r4, state: installed } }
+  - expect: { srv6_locator: { node: f1, prefix: 'fc00:0:5::/48', owner: r5, state: installed } }
+  - expect: { srv6_locator: { node: f1, prefix: 'fc00:0:6::/48', owner: r6, state: installed } }
+  - expect: { srv6_locator: { node: f1, prefix: 'fc00:0:8::/48', owner: f2, usid: true, state: installed } }
+  - expect: { srv6_locator: { node: f1, prefix: 'fc00:0:9::/48', owner: s1, state: installed } }
+  - expect: { srv6_locator: { node: f1, prefix: 'fc00:0:202::/48', state: installed } }
+
+  # f2 (FRR 10.7.1)
+  - expect: { srv6_locator: { node: f2, prefix: 'fc00:0:1::/48', owner: r1, state: installed } }
+    within: 90
+  - expect: { srv6_locator: { node: f2, prefix: 'fc00:0:2::/48', owner: r2, state: installed } }
+  - expect: { srv6_locator: { node: f2, prefix: 'fc00:0:3::/48', owner: r3, state: installed } }
+  - expect: { srv6_locator: { node: f2, prefix: 'fc00:0:4::/48', owner: r4, state: installed } }
+  - expect: { srv6_locator: { node: f2, prefix: 'fc00:0:5::/48', owner: r5, state: installed } }
+  - expect: { srv6_locator: { node: f2, prefix: 'fc00:0:6::/48', owner: r6, state: installed } }
+  - expect: { srv6_locator: { node: f2, prefix: 'fc00:0:7::/48', owner: f1, state: installed } }
+  - expect: { srv6_locator: { node: f2, prefix: 'fc00:0:9::/48', owner: s1, state: installed } }
+  - expect: { srv6_locator: { node: f2, prefix: 'fc00:0:202::/48', state: installed } }
+
+  # r1's own SIDs: End, End.DT6, and the End.X SIDs.
+  - expect: { srv6_sid: { node: r1, sid: 'fc00:0:1::', kind: end, state: installed } }
+  - expect: { srv6_sid: { node: r1, sid: 'fc00:0:1:1::', kind: end_dt6, state: installed } }
+
+  # r2's own SIDs: End, End.DT6, and the End.X SIDs.
+  - expect: { srv6_sid: { node: r2, sid: 'fc00:0:2::', kind: end, state: installed } }
+  - expect: { srv6_sid: { node: r2, sid: 'fc00:0:2:1::', kind: end_dt6, state: installed } }
+
+  # r3's own SIDs: End, End.DT6, and the End.X SIDs.
+  - expect: { srv6_sid: { node: r3, sid: 'fc00:0:3::', kind: end, state: installed } }
+  - expect: { srv6_sid: { node: r3, sid: 'fc00:0:3:1::', kind: end_dt6, state: installed } }
+
+  # r4's own SIDs: End, End.DT6, and the End.X SIDs.
+  - expect: { srv6_sid: { node: r4, sid: 'fc00:0:4::', kind: end, state: installed } }
+  - expect: { srv6_sid: { node: r4, sid: 'fc00:0:4:1::', kind: end_dt6, state: installed } }
+
+  # r5's own SIDs: End, End.DT6, and the End.X SIDs.
+  - expect: { srv6_sid: { node: r5, sid: 'fc00:0:5::', kind: end, state: installed } }
+  - expect: { srv6_sid: { node: r5, sid: 'fc00:0:5:1::', kind: end_dt6, state: installed } }
+
+  # r6's own SIDs: End, End.DT6, and the End.X SIDs.
+  - expect: { srv6_sid: { node: r6, sid: 'fc00:0:6::', kind: end, state: installed } }
+  - expect: { srv6_sid: { node: r6, sid: 'fc00:0:6:1::', kind: end_dt6, state: installed } }
+  - expect: { srv6_sid: { node: r4, sid: 'fc00:0:4:2::', kind: end_x, next_hop: f2, state: installed } }
+  - expect: { srv6_sid: { node: r4, sid: 'fc00:0:4:3::', kind: end_x, next_hop: r5, state: installed } }
+  - expect: { srv6_sid: { node: r4, sid: 'fc00:0:4:4::', kind: end_x, next_hop: s1, state: installed } }
+  - expect: { srv6_sid: { node: r5, sid: 'fc00:0:5:2::', kind: end_x, next_hop: r4, state: installed } }
+  - expect: { srv6_sid: { node: r5, sid: 'fc00:0:5:3::', kind: end_x, next_hop: r6, state: installed } }
+  - expect: { srv6_sid: { node: r5, sid: 'fc00:0:5:4::', kind: end_x, next_hop: r2, state: installed } }
+  - expect: { srv6_sid: { node: r6, sid: 'fc00:0:6:2::', kind: end_x, next_hop: r5, state: installed } }
+
+  # FRR's: End on sr0, End.X in the order the adjacencies came up.
+  - expect: { srv6_sid: { node: f1, sid: 'fc00:0:7::', kind: end, state: installed } }
+  - expect: { srv6_sid: { node: f1, sid: 'fc00:0:7:1::', kind: end_x, next_hop: r6, state: installed } }
+  - expect: { srv6_sid: { node: f1, sid: 'fc00:0:7:2::', kind: end_x, next_hop: r1, state: installed } }
+  - expect: { srv6_sid: { node: f2, sid: 'fc00:0:8::', kind: end, state: installed } }
+  - expect: { srv6_sid: { node: f2, sid: 'fc00:0:8:1::', kind: end_x, next_hop: r4, state: installed } }
+  - expect: { srv6_sid: { node: f2, sid: 'fc00:0:8:2::', kind: end_x, next_hop: r3, state: installed } }
