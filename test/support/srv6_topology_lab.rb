@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "timeout"
 require_relative "topology_lab"
 
 # TI-LFA's topologies over SRv6 (ISIS::Fault.srv6_topologies) on real
@@ -28,6 +29,7 @@ class Srv6TopologyLab < TopologyLab
   # route to every IPv6 loopback, then reads its repair to D's twice, 3 s
   # apart, until both agree.
   def settled_srv6(timeout = 120)
+    sampler = start_sampler
     loopbacks = (@systems - [plr]).map { "#{loopback6(_1)}/128" }
     deadline = Time.now + timeout
     readings = []
@@ -46,7 +48,100 @@ class Srv6TopologyLab < TopologyLab
     rescue StandardError => e
       e.message
     end
+    dump_diagnostics(why)
     raise "#{plr}'s SRv6 repair did not settle in #{timeout} s: #{why.inspect}\n#{report}"
+  ensure
+    sampler&.kill
+  end
+
+  # --- Diagnostics, when ISIS_DIAG_DIR names a directory (#169) ----------
+  #
+  # ti_lfa_too_deep's 33 isisd settle here, and in CI all their logs once
+  # stopped at the same moment while each still answered its API, F with
+  # no adjacency left. So a lab that settles writes, every 5 s, how the
+  # runner and each isisd fare; one that does not also writes what each
+  # process waits on, its Ruby threads (isisd's SIGUSR1), and every log.
+
+  def diag_dir
+    dir = ENV.fetch("ISIS_DIAG_DIR", nil) or return nil
+    File.join(dir, "#{@entry[:name]}-#{@plr_kind}").tap { FileUtils.mkdir_p(_1) }
+  end
+
+  def isisd_pids = @pids.reject { |name, _| name == plr && @plr_kind == :frr }
+
+  def start_sampler
+    dir = diag_dir or return nil
+    t0 = Time.now
+    Thread.new do
+      File.open(File.join(dir, "samples.txt"), "a") do |f|
+        f.sync = true
+        f.puts "nproc #{`nproc`.strip}; #{File.read('/proc/meminfo').lines.first(3).map(&:strip).join('; ')}"
+        loop do
+          f.puts "t=#{(Time.now - t0).round(1)} load #{File.read('/proc/loadavg').strip} " \
+                 "#{File.read('/proc/meminfo')[/MemAvailable:.*/]}"
+          isisd_pids.each { |name, pid| f.puts "  #{name} #{process_line(name, pid)}" }
+          sleep 5
+        end
+      end
+    rescue StandardError => e
+      warn "sampler: #{e.class}: #{e.message}"
+    end
+  end
+
+  # One isisd: its state, CPU and threads, its main thread's wait channel,
+  # its API's latency, and its log's size and last line's time.
+  def process_line(name, pid)
+    ps = `ps -o stat=,pcpu=,nlwp=,rss= -p #{pid}`.split.join(" ")
+    wchan = (File.read("/proc/#{pid}/wchan") rescue "?")
+    a = Time.now
+    api = begin
+      api_with_timeout(name, "show.adjacencies", 2).count { _1["state"] == "up" }.to_s + " up"
+    rescue StandardError => e
+      e.class.name
+    end
+    lat = (Time.now - a).round(2)
+    log = File.join(@dir, "#{name}.log")
+    lines = File.exist?(log) ? File.foreach(log).count : 0
+    last = File.exist?(log) ? File.foreach(log).to_a.last.to_s[0, 24] : ""
+    "ps[#{ps}] wchan=#{wchan} api=#{api} in #{lat}s log=#{lines} last=#{last}"
+  end
+
+  # An isisd API call that gives up after +seconds+, so a stuck daemon
+  # does not stop the sampler.
+  def api_with_timeout(name, method, seconds)
+    s = UNIXSocket.new(socket(name))
+    s.write(JSON.generate(id: 1, method: method, params: {}) + "\n")
+    raise Timeout::Error, "no answer in #{seconds} s" unless IO.select([s], nil, nil, seconds)
+
+    r = JSON.parse(s.gets)
+    raise r["error"] if r["error"]
+
+    r["result"]
+  ensure
+    s&.close
+  end
+
+  def dump_diagnostics(why)
+    dir = diag_dir or return
+    File.open(File.join(dir, "failure.txt"), "w") do |f|
+      f.puts "why: #{why.inspect}"
+      f.puts "nproc: #{`nproc`.strip}", "uptime: #{`uptime`.strip}", `free -m`, `df -h / /tmp`
+      f.puts `ps -eo pid,stat,pcpu,rss,nlwp,etime,wchan:24,cmd --sort=-pcpu | head -60`
+      isisd_pids.each do |name, pid|
+        f.puts "=== #{name} pid #{pid}: #{process_line(name, pid)}"
+        Dir["/proc/#{pid}/task/*"].each do |t|
+          f.puts "  task #{File.basename(t)} stat: #{(File.read("#{t}/stat").split[2] rescue '?')} " \
+                 "wchan: #{(File.read("#{t}/wchan") rescue '?')} syscall: #{(File.read("#{t}/syscall").strip rescue '?')}"
+          f.puts((File.read("#{t}/stack") rescue "  (no stack)").lines.map { "    #{_1}" }.join)
+        end
+        f.puts `ip netns exec #{ns(name)} ss -0 -a 2>/dev/null`.lines.map { "  #{_1}" }.join
+        Process.kill("USR1", pid) rescue nil
+      end
+    end
+    sleep 3
+    FileUtils.cp(Dir[File.join(@dir, "*.log")], dir)
+  rescue StandardError => e
+    warn "diagnostics: #{e.class}: #{e.message}"
   end
 
   # The IPv6 prefixes the PLR has a route to.

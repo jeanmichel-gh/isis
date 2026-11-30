@@ -233,15 +233,25 @@ jobs:
           fi
           sudo modprobe mpls_router
           lsmod | grep '^mpls'
+      # ISIS_DIAG_DIR: the SRv6 topologies' lab writes how the runner and
+      # each isisd fare while it settles, and on a failure what each waits
+      # on and every log (test/support/srv6_topology_lab.rb, #169).
       - name: The fault matrix
         working-directory: isis
-        run: sudo -E env "PATH=$PATH" ISIS_FRR=1 bundle exec rake fault_matrix
+        run: sudo -E env "PATH=$PATH" ISIS_FRR=1 ISIS_DIAG_DIR="$GITHUB_WORKSPACE/diag" bundle exec rake fault_matrix
       - name: Keep docs/fault-matrix.md
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fault-matrix
           path: isis/docs/fault-matrix.md
+      - name: Keep the SRv6 lab's diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: srv6-lab-diagnostics
+          path: diag
+          if-no-files-found: ignore
 
   # The gates against a second independent implementation, Nokia SR
   # Linux, so a reading isis4r and FRR share cannot pass unseen.

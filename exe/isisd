@@ -49,6 +49,14 @@ rescue ArgumentError, SystemCallError, ISIS::Error => e
   abort "isisd: #{e.message}"
 end
 %w[TERM INT].each { |sig| Signal.trap(sig) { daemon.stop } }
+# SIGUSR1 writes every thread's Ruby backtrace to standard error, for a
+# daemon that answers but seems stuck (#169's diagnostics). Nothing else
+# changes.
+Signal.trap("USR1") do
+  Thread.list.each do |t|
+    $stderr.write("isisd thread #{t.object_id} #{t.status}:\n  #{Array(t.backtrace).first(40).join("\n  ")}\n")
+  end
+end
 begin
   daemon.run
 rescue ISIS::Daemon::Api::InUse => e
