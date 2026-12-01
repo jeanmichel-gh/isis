@@ -92,8 +92,26 @@ class TestProtocolTestingDoc < Minitest::Test
 
   def test_every_flex_algo_topology_and_no_other
     ISIS::Fault.flex_topologies.each { |e| assert_includes DOC, self.class.flex_topology_row(e), e[:name] }
-    listed = DOC.scan(/^\| `(fa_\w+)` \|/).flatten.map(&:to_sym)
+    listed = section("Flex-algo's topologies").scan(/^\| `(fa_\w+)` \|/).flatten.map(&:to_sym)
     assert_equal ISIS::Fault.flex_topology_names, listed
+  end
+
+  # Flex-algo's topologies over SRv6: each with what S holds for D's
+  # locator of 128, written as the table writes it.
+  def self.srv6_flex_text(x)
+    return "S does not take part" if x[:taking_part] == false
+
+    path = x[:unreachable] ? "D unreachable, no route" : "via #{x[:first_hops].join(', ')}, metric #{x[:metric]}"
+    path += "; repair #{srv6_repair_text(x[:repair])}; algorithm 0's #{srv6_repair_text(x[:base_repair])}" if x[:repair]
+    "#{x[:winner]}'s FAD; #{path}"
+  end
+
+  def test_every_srv6_flex_algo_topology_and_no_other
+    ISIS::Fault.srv6_flex_topologies.each do |e|
+      assert_includes DOC, "| `#{e[:name]}` | #{self.class.srv6_flex_text(e[:srv6])} |", e[:name]
+    end
+    listed = section("Flex-algo's topologies over SRv6").scan(/^\| `(fa_\w+)` \|/).flatten.map(&:to_sym)
+    assert_equal ISIS::Fault.srv6_flex_topology_names, listed
   end
 
   def self.packet_row(e)

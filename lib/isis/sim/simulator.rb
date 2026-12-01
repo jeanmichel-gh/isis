@@ -715,7 +715,7 @@ module ISIS
       def build_originators(sys)
         sr = segment_routing(sys)
         srv6 = @srv6[sys.name] = srv6_local(sys)
-        @flex_algos[sys.name] = FlexAlgo.new(sys.flex) if sr && sys.flex && !sys.flex.empty?
+        @flex_algos[sys.name] = FlexAlgo.new(sys.flex) if (sr || srv6) && sys.flex && !sys.flex.empty?
         (sys.levels & levels).to_h do |level|
           v4, v6 = sys.prefixes.partition { |p| IPAddr.new(p.prefix).ipv4? }
           lo = sys.loopback && IPAddr.new(sys.loopback)
@@ -752,14 +752,21 @@ module ISIS
       end
 
       # A simulated system's Srv6::Local, shared by its levels: with the
-      # file's srv6, its locator, the topology's (Sim::Topology), and its
-      # IPv4 loopback as TLV 242's Router ID. Nil otherwise. +first_end_x+
-      # as Local takes it.
+      # file's srv6, its locator, the topology's (Sim::Topology), then one
+      # per flex-algo it has one for, and its IPv4 loopback as TLV 242's
+      # Router ID. Nil otherwise. +first_end_x+ as Local takes it.
       def srv6_local(sys, first_end_x: Srv6::Local::FIRST_END_X)
         return nil unless @topology.srv6 && sys.locator
 
-        locator = Srv6::Local.locator({ name: "main", prefix: sys.locator, structure: @topology.srv6[:structure] }, 0)
-        Srv6::Local.new(locators: [locator], router_id: sys.loopback.split("/").first, first_end_x: first_end_x)
+        structure = @topology.srv6[:structure]
+        algorithms = sys.flex&.algorithms || []
+        locators = [Srv6::Local.locator({ name: "main", prefix: sys.locator, structure: structure }, 0)] +
+                   (sys.flex_locators || {}).map do |k, prefix|
+                     Srv6::Local.locator({ name: "flex#{k}", prefix: prefix, algorithm: k, structure: structure }, 0,
+                                         algorithms: algorithms)
+                   end
+        Srv6::Local.new(locators: locators, router_id: sys.loopback.split("/").first, first_end_x: first_end_x,
+                        algorithms: algorithms)
       end
 
       # Refreshed before the lifetime runs out (7.3.16.3): the usual

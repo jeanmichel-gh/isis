@@ -13,16 +13,17 @@ require "fileutils"
 # docs/fault-matrix.md from the lines (FaultMatrix.render). Nothing is
 # measured twice: the matrix is what the interop tests found.
 #
-# Seven groups, as the catalog's: SR data (frr_sr_fault_test.rb), the
+# Eight groups, as the catalog's: SR data (frr_sr_fault_test.rb), the
 # topologies (frr_ti_lfa_test.rb), the packets at the PLR
 # (kernel_ti_lfa_test.rb), flex-algo's data (frr_flex_fault_test.rb),
 # flex-algo's topologies (frr_flex_algo_topology_test.rb), SRv6's
-# data (frr_srv6_fault_test.rb) and TI-LFA's topologies over SRv6
-# (frr_srv6_ti_lfa_test.rb). The behaviours act over time and are not
-# in it.
+# data (frr_srv6_fault_test.rb), TI-LFA's topologies over SRv6
+# (frr_srv6_ti_lfa_test.rb) and flex-algo's over SRv6
+# (srv6_flex_algo_topology_test.rb), isisd alone. The behaviours act
+# over time and are not in it.
 module FaultMatrix
   RECEIVERS = { isisd: "isisd", frr: "FRR isisd" }.freeze
-  GROUPS = %i[sr topology packet flex flex_topology srv6 srv6_topology].freeze
+  GROUPS = %i[sr topology packet flex flex_topology srv6 srv6_topology srv6_flex_topology].freeze
 
   module_function
 
@@ -360,6 +361,23 @@ module FaultMatrix
     cell(srv6_repair_text(got), agrees)
   end
 
+  # --- Flex-algo's topologies over SRv6 ---------------------------------
+
+  # What S holds of D's locator of algorithm 128: as flex_topology_text,
+  # with the repair over SRv6, and algorithm 0's beside it.
+  def srv6_flex_text(r)
+    return "none" if r.nil?
+    return "not taking part" if r[:taking_part] == false
+
+    parts = ["winner #{r[:winner]}"]
+    parts << (r[:unreachable] ? "D unreachable" : "by #{r[:first_hops].join(' and ')}, metric #{r[:metric]}")
+    parts << "repair #{srv6_repair_text(r[:repair])}" if r.key?(:repair)
+    parts << "algorithm 0's #{srv6_repair_text(r[:base_repair])}" if r.key?(:base_repair)
+    parts.join("; ")
+  end
+
+  def srv6_flex_cell(got, expected) = cell(srv6_flex_text(got), got == expected)
+
   # --- The document ----------------------------------------------------
 
   def expect_text(entry, group)
@@ -375,6 +393,7 @@ module FaultMatrix
       rfc = entry[:rfc][/RFC (\d+) section ([\d.]+)/] && "RFC #{$1} #{$2}"
       "#{srv6_expect_text(entry[:name])} (#{rfc})"
     when :srv6_topology then srv6_repair_text(entry[:srv6])
+    when :srv6_flex_topology then srv6_flex_text(entry[:srv6])
     end
   end
 
@@ -396,6 +415,11 @@ module FaultMatrix
       end
     end
     head = "| Entry | What | RFC expects | #{RECEIVERS.values.join(' | ')} |\n| --- | --- | --- | --- | --- |"
+    isisd_only = lambda do |group, entries|
+      entries.map do |e|
+        "| `#{e[:name]}` | #{e[:description]} | #{expect_text(e, group)} | #{shown(cells[[group, e[:name], :isisd]])} |"
+      end
+    end
     differ = cells.select { |_, c| c[:agrees] == false }.keys.map { |g, n, r| "`#{n}` (#{RECEIVERS[r]})" }
     <<~DOC
       # The fault matrix
@@ -518,6 +542,26 @@ module FaultMatrix
       of R7's, crosses R3, the node that failed, so no first SID can carry
       the repair. On `ti_lfa_too_deep` the 31 SIDs fit the kernel's
       H.Encaps depth of 127.
+
+      ## SRv6 flex-algo topologies
+
+      `test/interop/srv6_flex_algo_topology_test.rb`, the flex-algo
+      topologies above on real routers in network namespaces with SRv6
+      and no SR-MPLS: isisd at every system, each with `fc00:0:N::/48` of
+      algorithm 0 and, while it takes part, `fc00:80:N::/48` of
+      #{ISIS::Fault::FLEX_ALGO} (`docs/design/srv6.md`, "Flex-algo locators"). A cell says
+      the FAD S selects and S's route to D's locator of #{ISIS::Fault::FLEX_ALGO}, from #{ISIS::Fault::FLEX_ALGO}'s
+      tree (RFC 9350 14.2); with a repair, S's backup to it, every SID of
+      #{ISIS::Fault::FLEX_ALGO}'s, and algorithm 0's backup to D's other locator. The
+      expected values were written by hand (`ISIS::Fault::SRV6_FLEX_ALGO`).
+      `fa_srv6_ti_lfa_end_x` is SRv6 flex-algo's own: its repair needs an
+      End.X SID of #{ISIS::Fault::FLEX_ALGO}. There is no FRR column: FRR 10.7.1 refuses SRv6
+      flex-algo ("SRv6 Flex-algo dataplane is not yet supported",
+      measured by routescope, `docs/design/srv6-views.md` there).
+
+      | Entry | What | RFC expects | isisd |
+      | --- | --- | --- | --- |
+      #{isisd_only.call(:srv6_flex_topology, ISIS::Fault.srv6_flex_topologies).join("\n")}
 
       ## Packets at the PLR
 

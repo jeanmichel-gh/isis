@@ -40,6 +40,22 @@ class TestFaultMatrixDoc < Minitest::Test
     assert_equal ISIS::Fault.srv6_topology_names, rows("SRv6 topologies").keys
   end
 
+  def test_every_srv6_flex_algo_topology
+    assert_equal ISIS::Fault.srv6_flex_topology_names, rows("SRv6 flex-algo topologies").keys
+  end
+
+  # isisd alone: FRR refuses SRv6 flex-algo, so the section has no FRR
+  # column, and each isisd cell was measured.
+  def test_srv6_flex_algo_topologies_are_isisd_alone
+    section = DOC[/^## SRv6 flex-algo topologies\n(.*?)(?=^## |\z)/m, 1]
+    assert_equal %w[Entry What RFC\ expects isisd], section[/^\| Entry .*$/].split("|").map(&:strip).reject(&:empty?)
+    rows("SRv6 flex-algo topologies").each do |n, cells|
+      e = ISIS::Fault.srv6_flex_topologies.find { _1[:name] == n }
+      assert_equal FaultMatrix.expect_text(e, :srv6_flex_topology), cells[3], n
+      refute_equal "not run", cells[4], n
+    end
+  end
+
   def test_every_packet
     assert_equal ISIS::Fault.packet_names, rows("Packets at the PLR").keys
   end

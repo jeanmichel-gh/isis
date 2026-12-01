@@ -76,9 +76,9 @@ module ISIS
       end
 
       # One of this system's own SIDs in the table: +kind+ :end, :decap
-      # (End.DT6) or :end_x, its locator's name, and for End.X the
-      # Spf::Adjacency it leaves on.
-      Own = Struct.new(:sid, :behavior, :kind, :locator, :adjacency, keyword_init: true)
+      # (End.DT6) or :end_x, its locator's name and algorithm, and for
+      # End.X the Spf::Adjacency it leaves on.
+      Own = Struct.new(:sid, :behavior, :kind, :locator, :adjacency, :algorithm, keyword_init: true)
 
       def self.behavior_text(number) = ISIS::Srv6.behavior_name(number).to_s
 
@@ -92,9 +92,12 @@ module ISIS
       attr_reader :nodes, :findings, :problems, :own, :policy
 
       # +local+ is this system's Srv6::Local; +paths+ and +routes+ the SPF
-      # run's; +adjacencies+ the circuits' Spf::Adjacency list.
-      def initialize(local:, database:, paths:, routes:, adjacencies:, policy: nil)
+      # run's; +adjacencies+ the circuits' Spf::Adjacency list; +system_id+
+      # this system's, whose own LSPs say which of its flex-algo SIDs it
+      # advertises.
+      def initialize(local:, database:, paths:, routes:, adjacencies:, policy: nil, system_id: nil)
         @local = local
+        @self = system_id && (Pdu.dotted_octets(system_id) + "\x00".b).b
         @database = database
         @paths = paths
         @routes = routes
@@ -128,43 +131,73 @@ module ISIS
 
       private
 
-      # Section 5's longest match, for each algorithm 0 locator's SIDs: a
-      # route longer than the locator that covers a SID takes the SID's
-      # traffic elsewhere. Inconclusive: the clause asks the operator.
+      # Section 5's longest match, for the SIDs of each locator this
+      # system routes, algorithm 0's and those of the flex-algos it takes
+      # part in: a route longer than the locator that covers a SID takes
+      # the SID's traffic elsewhere. The section's two hazards are told
+      # apart: "Another locator associated with a different
+      # topology/algorithm is the longest match", and "Another prefix
+      # advertisement (i.e., from TLV 236 or 237) is the longest match".
+      # Inconclusive: reported, not prevented, since the clause asks the
+      # operator ("network operators should take steps").
       def longest_match
         v6 = @routes.keys.select { _1.include?(":") }.map { [_1, IPAddr.new(_1)] }
         @nodes.each do |node, n|
           subject = SystemId.from_bytes(node.byteslice(0, 6)).to_s
-          n.locators.select { _1.algorithm.zero? }.each do |loc|
-            sids = loc.end_sids + n.end_x_sids.select { |x| x.algorithm.zero? && IPAddr.new(loc.prefix).include?(IPAddr.new(x.sid)) }
+          n.locators.select { _1.algorithm.zero? || @routes.key?(_1.prefix) }.each do |loc|
+            net = IPAddr.new(loc.prefix)
+            sids = loc.end_sids + n.end_x_sids.select { |x| x.algorithm == loc.algorithm && net.include?(IPAddr.new(x.sid)) }
             sids.each do |s|
               addr = IPAddr.new(s.sid)
-              best = v6.select { |_, net| net.include?(addr) }.max_by { |_, net| net.prefix }
-              next if best.nil? || best.first == loc.prefix || best.last.prefix <= IPAddr.new(loc.prefix).prefix
+              best = v6.select { |_, other| other.include?(addr) }.max_by { |_, other| other.prefix }
+              next if best.nil? || best.first == loc.prefix || best.last.prefix <= net.prefix
 
+              other = @routes[best.first]&.locator
+              hazard = if other
+                         "another locator, #{best.first} of algorithm #{other.algorithm}, is a longer match"
+                       else
+                         "a prefix, #{best.first}, is a longer match"
+                       end
               found(Validation.finding(:locator_not_longest, subject,
-                                       "SID #{s.sid} of locator #{loc.prefix}: #{best.first} is a longer match"))
+                                       "SID #{s.sid} of locator #{loc.prefix} (algorithm #{loc.algorithm}): #{hazard}"))
             end
           end
         end
       end
 
       # This system's SIDs: End and End.DT6 per locator, and an End.X for
-      # each adjacency Up that has one.
+      # each adjacency Up that has one. A SID of a flex-algo locator only
+      # while this system's own LSPs carry it at this level: its locator
+      # goes out only while this system takes part in the algorithm, and
+      # its End.X SIDs only on links the algorithm keeps.
       def own_sids
         return unless @local
 
         up = @adjacencies.to_h { [[_1.circuit.to_s, _1.neighbor.b], _1] }
+        sent = advertised_sids
         @local.sids.each do |s|
+          algorithm = s.fetch(:algorithm, 0)
+          next if !algorithm.zero? && sent && !sent.include?(s[:sid])
+
+          common = { sid: s[:sid], locator: s[:locator], algorithm: algorithm }
           case s[:behavior]
-          when "End" then @own << Own.new(sid: s[:sid], behavior: "End", kind: :end, locator: s[:locator])
-          when "End.DT6" then @own << Own.new(sid: s[:sid], behavior: "End.DT6", kind: :decap, locator: s[:locator])
+          when "End" then @own << Own.new(behavior: "End", kind: :end, **common)
+          when "End.DT6" then @own << Own.new(behavior: "End.DT6", kind: :decap, **common)
           else
             circuit, key = s[:adjacency]
             adj = up[[circuit.to_s, key.b]] or next
-            @own << Own.new(sid: s[:sid], behavior: s[:behavior], kind: :end_x, locator: s[:locator], adjacency: adj)
+            @own << Own.new(behavior: s[:behavior], kind: :end_x, adjacency: adj, **common)
           end
         end
+      end
+
+      # The SIDs this system's own LSPs carry, read as any system's are, or
+      # nil without its System ID.
+      def advertised_sids
+        return nil unless @self
+
+        n = @nodes[@self] or return []
+        n.sids.map(&:sid)
       end
 
       def found(finding)

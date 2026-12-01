@@ -23,9 +23,11 @@ module ISIS
   #
   # A key not listed here is refused, as is an algorithm twice, a color
   # not in affinity_map, or algorithm_sids for an algorithm not in
-  # flex_algo. It needs segment_routing: participation is announced in
-  # SR-Algorithm (RFC 9350 section 11). The M flag is not configurable
-  # until the step that builds it.
+  # flex_algo. It needs segment_routing or srv6: participation is
+  # announced in SR-Algorithm (RFC 9350 section 11), which SR-MPLS and
+  # SRv6 share (section 11.1; RFC 9352 section 3). algorithm_sids are
+  # SR-MPLS Prefix-SIDs, so they need segment_routing. The M flag is not
+  # configurable until the step that builds it.
   class FlexAlgoConfig
     KEYS = %i[algorithm advertise participate priority metric_type exclude_any include_any include_all
               exclude_srlg].freeze
@@ -54,11 +56,12 @@ module ISIS
     attr_reader :entries
 
     # +list+ the flex_algo list, +affinity_map+ names to groups (Router),
-    # +segment_routing+ whether the configuration has it.
-    def initialize(list, affinity_map:, segment_routing:)
+    # +segment_routing+ and +srv6+ whether the configuration has them.
+    def initialize(list, affinity_map:, segment_routing:, srv6: false)
       list = Array(list)
-      raise ArgumentError, "flex_algo needs segment_routing" if !list.empty? && !segment_routing
+      raise ArgumentError, "flex_algo needs segment_routing or srv6" if !list.empty? && !segment_routing && !srv6
 
+      @segment_routing = segment_routing ? true : false
       @affinity_map = affinity_map
       @entries = list.map { entry(_1) }
       twice = @entries.map(&:algorithm).tally.select { |_, n| n > 1 }.keys
@@ -92,6 +95,7 @@ module ISIS
     # against the configured algorithms.
     def algorithm_sids(prefix)
       sids = prefix[:algorithm_sids] or return {}
+      raise ArgumentError, "prefix #{prefix[:prefix]}: algorithm_sids needs segment_routing" unless @segment_routing
       raise ArgumentError, "prefix #{prefix[:prefix]}: algorithm_sids is a map of algorithm to index" unless sids.is_a?(Hash)
 
       sids.to_h do |a, index|

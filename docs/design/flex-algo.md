@@ -455,8 +455,9 @@ The proposal:
   That still needs a restart. An entry with `participate: false` in the
   file is how a scenario starts a node outside an algorithm.
 
-SRv6 locators per algorithm follow the same participation once SRv6
-flex-algo is built (P6, isis `docs/design/srv6.md`). That is not here.
+SRv6 locators per algorithm follow the same participation: a locator of
+algorithm K goes out only while isisd takes part in K. Built in SRv6's
+step 8 (isis `docs/design/srv6.md`, "Flex-algo locators").
 
 Tests, when built:
 
@@ -512,10 +513,20 @@ An algorithm's tree comes from the same `Spf::Calculation`, given a
   algorithm, at their base metric. Intra-level only, until the M flag
   step.
 
-The output is routes keyed by prefix, as today, for the label table
-only. **No IP route comes from an algorithm.** IP traffic stays on
-algorithm 0. Steering IP into an algorithm (BGP color, an SR policy) is
-outside this document.
+The output is routes keyed by prefix, as today, for the label table.
+**One kind of IP route comes from an algorithm: an SRv6 locator of that
+algorithm.** RFC 9350 section 14.2: "When the algorithm value advertised
+with a locator represents a Flex-Algorithm, the paths to the locator
+prefix MUST be calculated using the specified Flex-Algorithm", and
+"Forwarding entries for locators associated with Flex-Algorithms in
+which the node is not participating MUST NOT be installed". So with
+`srv6`, K's tree also reads each system's locators of algorithm K, at
+the locator's own metric, and those routes are installed as IPv6 routes
+(isis `docs/design/srv6.md`, "Flex-algo locators", step 8, which owns
+this exception). Every other prefix of an algorithm gives no IP route:
+IP traffic stays on algorithm 0, and an SRv6 SID list into a K locator
+is how a packet takes K's path. Steering IP into an algorithm (BGP
+color, an SR policy) is outside this document.
 
 As built in step 2: `Spf::LinkAttributes` reads one node's LSPs. A
 link is a TLV 22 entry, keyed by its neighbour and its first sub-TLVs
@@ -994,7 +1005,8 @@ FAPM codec and its findings are still built in step 3.
 ## Out of scope
 
 - OSPF flex-algo (after P7).
-- SRv6 flex-algo (P6).
+- SRv6 flex-algo (P6): isis `docs/design/srv6.md`, "Flex-algo
+  locators", built in its step 8.
 - RFC 9843's bandwidth metric and constraints.
 - Measured delay. The delay is configured, not measured.
 - Steering IP traffic into an algorithm.

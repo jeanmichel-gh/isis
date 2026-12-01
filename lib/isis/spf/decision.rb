@@ -60,15 +60,19 @@ module ISIS
       # This level's Spf::FlexAlgo, or nil: each run selects again, before
       # the routes, so a change of taking part regenerates the LSP.
       attr_accessor :flex_algo
-      # With segment routing and a flex_algo, each algorithm this system
-      # takes part in: its routes (prefix => Route), from its own
-      # calculation, and its label table (Spf::Labels), installed beside
-      # algorithm 0's. No IP route comes from them (docs/design/
-      # flex-algo.md, "Calculation").
+      # With segment routing or srv6, and a flex_algo, each algorithm this
+      # system takes part in: its routes (prefix => Route), from its own
+      # calculation, and with segment routing its label table
+      # (Spf::Labels), installed beside algorithm 0's. The one kind of IP
+      # route an algorithm gives is an SRv6 locator of that algorithm
+      # (RFC 9350 section 14.2): those go into +routes+, from K's tree, and
+      # are installed (docs/design/srv6.md, "Flex-algo locators").
       attr_reader :flex_routes, :flex_labels
       # With ti_lfa too, each such algorithm's Spf::Backups, on its own
-      # graph (docs/design/flex-algo.md, "TI-LFA per algorithm").
-      attr_reader :flex_backups
+      # graph (docs/design/flex-algo.md, "TI-LFA per algorithm"); with
+      # srv6, each one's Spf::Srv6Backups for its locator routes, with its
+      # SIDs only (RFC 9350 section 14.2).
+      attr_reader :flex_backups, :flex_srv6_backups
       # This system's Srv6::Local, or nil: with one, the calculation reads
       # the locators of TLV 27, and each run builds the SRv6 table
       # (Spf::Srv6), kept as +srv6_table+.
@@ -101,6 +105,8 @@ module ISIS
         @flex_routes = {}
         @flex_labels = {}
         @flex_backups = {}
+        @flex_srv6_backups = {}
+        @own_flex_locators = []
         @srv6 = nil
         @srv6_table = nil
         @srv6_forwarding = nil
@@ -172,10 +178,11 @@ module ISIS
         set_attached(calc.reaches_other_area?, why) if level == 2 && @attached_flag
         @flex_algo&.update(why)
         old_labels = @labels
-        old_backups = [@backups, @srv6_backups]
+        old_backups = [@backups, @srv6_backups, *@flex_srv6_backups.values]
         label(calc) if @segment_routing
+        flex(why) if (@segment_routing || @srv6) && @flex_algo
+        flex_locators(why) if @srv6
         build_srv6(calc) if @srv6
-        flex(why) if @segment_routing && @flex_algo
         # No interface protected any more: no backups, so the forwarding
         # withdraws the last run's.
         if @segment_routing && @ti_lfa.any?
@@ -185,8 +192,10 @@ module ISIS
         end
         if @srv6 && @ti_lfa.any?
           protect_srv6
+          protect_srv6_flex
         else
           @srv6_backups = nil
+          @flex_srv6_backups = {}
         end
         @leak.update(@routes) if level == 2 && @leak
         @summary.update(@routes) if level == 1 && @summary
@@ -217,7 +226,8 @@ module ISIS
         broadcast = @circuits.filter_map(&:spf_broadcast)
         Calculation.new(database: @database, system_id: @system_id, adjacencies: adjacencies, broadcast: broadcast,
                         max_path_splits: @max_path_splits, max_path_metric: @max_path_metric,
-                        algorithm: algorithm, definition: definition, policy: receive_policy).run
+                        algorithm: algorithm, definition: definition, policy: receive_policy,
+                        srv6: @srv6 && Validation.policy(@srv6.receive_policy)).run
       end
 
       private
@@ -225,7 +235,8 @@ module ISIS
       DEFAULT = "0.0.0.0/0"
 
       def receive_policy
-        (@segment_routing.receive_policy if @segment_routing.respond_to?(:receive_policy)) || :rfc
+        (@segment_routing.receive_policy if @segment_routing.respond_to?(:receive_policy)) ||
+          (@srv6.receive_policy if @srv6.respond_to?(:receive_policy)) || :rfc
       end
 
       # Each algorithm this system takes part in: its routes and its label
@@ -244,6 +255,9 @@ module ISIS
         @flex_algo.participating.each do |k|
           calc = compute_flex(k, @flex_algo.statuses[k].winner)
           @flex_routes[k] = calc.routes
+          report_flex(k, before[k] || {}, calc.routes, why)
+          next unless @segment_routing
+
           table = Labels.new(own: @segment_routing, database: @database, paths: calc.paths, algorithm: k)
                         .build(calc.routes, [], taken: taken)
           @flex_labels[k] = table
@@ -253,8 +267,8 @@ module ISIS
             text = named[p] ? "#{named[p]}: #{p}" : p
             @log.warn("Level #{level} algorithm #{k} segment routing: #{text}", kind: :sr, level: level, algorithm: k)
           end
-          report_flex(k, before[k] || {}, calc.routes, why)
-          protect_flex(k, calc.routes, table, old_backups[k]) if @ti_lfa.any?
+          # Its SRv6 locator routes are backed up over SRv6 (protect_srv6_flex).
+          protect_flex(k, calc.routes.reject { |_, r| r.locator }, table, old_backups[k]) if @ti_lfa.any?
         end
         # An algorithm no longer taken part in: each of its routes goes.
         (before.keys - @flex_routes.keys).each { report_flex(_1, before[_1], {}, why) }
@@ -288,6 +302,37 @@ module ISIS
         end
       end
 
+      # Each algorithm's SRv6 locator routes into the IP routes: a locator
+      # of algorithm K is installed from K's tree (RFC 9350 section 14.2:
+      # "the paths to the locator prefix MUST be calculated using the
+      # specified Flex-Algorithm"), in place of any algorithm 0 route to
+      # the same prefix. A locator of an algorithm this system does not
+      # take part in has no tree here, so no route: "Forwarding entries
+      # for locators associated with Flex-Algorithms in which the node is
+      # not participating MUST NOT be installed". Then this system's own
+      # flex-algo locators, advertised while it takes part, are logged
+      # when that changes, as events of kind :srv6.
+      def flex_locators(why)
+        @flex_routes.each do |k, routes|
+          routes.each_value do |r|
+            @routes[r.prefix] = r if r.locator && r.locator.algorithm == k
+          end
+        end
+        participating = @flex_algo ? @flex_algo.participating : []
+        own = @srv6.advertised(participating).reject { _1.algorithm.zero? }.map { [_1.prefix, _1.algorithm] }
+        (own - @own_flex_locators).each do |prefix, k|
+          @log.info("Level #{level} SRv6 locator #{prefix} of algorithm #{k} advertised: taking part in #{k}, " \
+                    "after #{why} (RFC 9350 section 14.2)",
+                    kind: :srv6, level: level, locator: prefix, algorithm: k, change: :advertised)
+        end
+        (@own_flex_locators - own).each do |prefix, k|
+          @log.info("Level #{level} SRv6 locator #{prefix} of algorithm #{k} withdrawn: not taking part in #{k}, " \
+                    "after #{why} (RFC 9350 section 14.2)",
+                    kind: :srv6, level: level, locator: prefix, algorithm: k, change: :withdrawn)
+        end
+        @own_flex_locators = own
+      end
+
       # The label table for this run's routes. A problem is logged once,
       # when it first appears, at warn: it is a label not installed. A
       # finding is logged by its name.
@@ -309,7 +354,7 @@ module ISIS
         before = @srv6_table
         adjacencies = @circuits.flat_map(&:spf_adjacencies).map { |_, _, a| a }
         @srv6_table = Srv6.new(local: @srv6, database: @database, paths: calc.paths, routes: @routes,
-                               adjacencies: adjacencies).build
+                               adjacencies: adjacencies, system_id: @system_id).build
         (@srv6_table.findings - (before&.findings || [])).each do |f|
           @log.warn("Level #{level} SRv6: #{f.name}: #{f}", kind: :srv6, level: level, finding: f.name)
         end
@@ -359,7 +404,7 @@ module ISIS
       def protect_srv6
         before = summary_text(@srv6_backups)
         @srv6_backups = Srv6Backups.new(srv6: @srv6_table, database: @database, system_id: @system_id,
-                                        routes: @routes.select { |_, r| r.family == :ipv6 },
+                                        routes: @routes.select { |_, r| r.family == :ipv6 && !flex_locator?(r) },
                                         adjacencies: @circuits.flat_map(&:spf_adjacencies), interfaces: @ti_lfa,
                                         clock: @scheduler).compute
         text = summary_text(@srv6_backups)
@@ -367,6 +412,36 @@ module ISIS
 
         @log.info("Level #{level} TI-LFA over SRv6: #{text}, #{@srv6_backups.trees} trees (RFC 9855 section 7.2)",
                   kind: :ti_lfa, level: level, trees: @srv6_backups.trees, data_plane: :srv6)
+      end
+
+      # Whether +route+ is a locator route of a flex-algo, whose backup is
+      # that algorithm's.
+      def flex_locator?(route) = route.locator && !route.locator.algorithm.zero?
+
+      # TI-LFA over SRv6 per algorithm (docs/design/srv6.md, "Flex-algo
+      # locators"): the backups of K's locator routes on K's graph, with
+      # K's End, End.X and End.DT6 SIDs only. RFC 9350 section 14.2: "LFA
+      # paths to the locator prefix MUST be calculated using such
+      # Flex-Algorithm ... LFA paths MUST only use SRv6 SIDs advertised
+      # specifically for the given Flex-Algorithm". Logged as algorithm
+      # 0's, with the algorithm.
+      def protect_srv6_flex
+        old = @flex_srv6_backups
+        @flex_srv6_backups = {}
+        @flex_routes.each do |k, routes|
+          locators = routes.select { |_, r| r.locator && r.locator.algorithm == k }
+          backups = Srv6Backups.new(srv6: @srv6_table, database: @database, system_id: @system_id, routes: locators,
+                                    adjacencies: @circuits.flat_map(&:spf_adjacencies), interfaces: @ti_lfa,
+                                    clock: @scheduler, algorithm: k, definition: @flex_algo.statuses[k].winner,
+                                    policy: receive_policy).compute
+          @flex_srv6_backups[k] = backups
+          text = summary_text(backups)
+          next if text == summary_text(old[k])
+
+          @log.info("Level #{level} algorithm #{k} TI-LFA over SRv6: #{text}, #{backups.trees} trees " \
+                    "(RFC 9855 section 7.2, RFC 9350 section 14.2)",
+                    kind: :ti_lfa, level: level, algorithm: k, trees: backups.trees, data_plane: :srv6)
+        end
       end
 
       def summary_text(backups)
@@ -408,7 +483,7 @@ module ISIS
         labels = [old_labels&.out_labels, @labels&.out_labels]
         Forwarding.operations(before, after, level: level, labels: labels).each { |op| @forwarding.apply(op) }
         was = Array(old_backups).compact.map(&:routes).reduce({}, :merge)
-        now = [@backups, @srv6_backups].compact.map(&:routes).reduce({}, :merge)
+        now = [@backups, @srv6_backups, *@flex_srv6_backups.values].compact.map(&:routes).reduce({}, :merge)
         Forwarding.backup_operations(was, now, level: level).each { |op| @forwarding.apply(op) }
       end
 

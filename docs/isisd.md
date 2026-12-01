@@ -99,10 +99,22 @@ With it, isisd sends its locators and their SIDs
 
 A locator's prefix is the block and the node, and the structure's four
 lengths add up to 128 at most (RFC 8986 section 3.1). Two locators must
-not overlap, and a locator must not be one of `ipv6_prefixes`. Only
-algorithm 0 for now. isisd installs no SID yet, and reads none of other
-systems' SRv6 data: that is the design's steps 3 and 4. A key `srv6` does
-not know is refused, with the keys it takes.
+not overlap, and a locator must not be one of `ipv6_prefixes`. A key
+`srv6` does not know is refused, with the keys it takes.
+
+A locator's `algorithm` is 0, or one of `flex_algo`'s, 128 to 255
+(`docs/design/srv6.md`, "Flex-algo locators"). A flex-algo locator goes
+in TLV 27 only, never in TLV 236 (RFC 9352 section 5), and only while
+isisd takes part in its algorithm; with its End and End.DT6 SIDs, and an
+End.X SID of its algorithm on each link the algorithm's winning FAD
+keeps, from that locator, the algorithm in the SID (section 8). A route
+to another system's locator of algorithm K comes from K's tree, at the
+locator's metric, and is installed as an IPv6 route (RFC 9350 section
+14.2); a locator of an algorithm isisd takes no part in is not
+installed. A FAPM in TLV 27 is ignored, a finding, `fapm_in_locator`
+(section 8). With `ti_lfa`, K's locator routes are backed up over SRv6 on
+K's graph, with K's SIDs only. Taking part or not is an event of kind
+`srv6`, `advertised` or `withdrawn`, with the locator and the algorithm.
 
 ```yaml
 ipv6: true
@@ -111,6 +123,10 @@ srv6:
   locators:
     - name: main
       prefix: fc00:0:1::/48
+      structure: { block: 32, node: 16, function: 16, argument: 0 }
+    - name: low-delay     # needs 128 in flex_algo
+      prefix: fc00:80:1::/48
+      algorithm: 128
       structure: { block: 32, node: 16, function: 16, argument: 0 }
   interface: sr0          # the dummy its SIDs will sit on
   decap: true             # an End.DT6 SID per locator; the default
@@ -204,8 +220,9 @@ this system takes part in, each with `algorithm` (128 to 255),
 `advertise` (send the FAD, true by default), `priority`, `metric_type`
 (`igp`, `delay` or `te`), and the rules `exclude_any`, `include_any`,
 `include_all` (colors from `affinity_map`) and `exclude_srlg`. A prefix
-gives `algorithm_sids`, an index per algorithm. It needs
-`segment_routing`. For each algorithm and level, isisd selects the
+gives `algorithm_sids`, an index per algorithm, which needs
+`segment_routing`. `flex_algo` needs `segment_routing` or `srv6`: SR-MPLS
+and SRv6 share SR-Algorithm (RFC 9350 section 11.1). For each algorithm and level, isisd selects the
 winning FAD, the greatest priority then the greatest System ID, among
 its own and those it received (RFC 9350 section 5.3). It takes part
 when it can run the winner: then SR-Algorithm lists the algorithm, and
@@ -230,8 +247,9 @@ are those of the ASLA with the X bit. The two-way check is algorithm
 the level. Each algorithm gets a label table of its own, from its
 Prefix-SIDs and the same SRGBs, installed beside algorithm 0's; a
 prefix the algorithm does not reach has no label route, so a packet
-with its label is dropped (section 14.1). No IP route comes from an
-algorithm. A change of an algorithm's route is an event of kind
+with its label is dropped (section 14.1). The one IP route an algorithm
+gives is an SRv6 locator of that algorithm (section 14.2), above. A
+change of an algorithm's route is an event of kind
 `flex_algo_route`.
 
 With `ti_lfa` on an interface, each algorithm's routes get TI-LFA
@@ -394,10 +412,10 @@ Every method:
 | `show.topology` | `level`, required | one level's LSDB by node: neighbors, prefixes, interface addresses, flags, reachable, link attributes for flex-algo; a node's SRv6 `locators` and `end_sids`, and a neighbour's `end_x_sids`, as sent, when it has them |
 | `show.routes` | `level` | each route: prefix, metric, external, up/down, next hops; `locator: true` and its `algorithm` for a route to an SRv6 locator; with SR its `sid` and each next hop's `label`; with TI-LFA its `backup` (next hop, interface, `labels` top first, or over SRv6 `sids` in order and `mode` `encap.red`, `case`, `protects` node or link, `fallback` when a node interface fell back to the link, `path` the repair's routers by hostname to Q, `p` and `q`), `{ ecmp: true }`, or `unprotected` and why |
 | `show.labels` | `level` | the SR label table: in-label, kind, prefix or neighbour, op (swap, php, pop), next hops with their out-label (3 is a pop), and the `algorithm`, 0 or a flex-algo's; with TI-LFA an algorithm 0 prefix's `backup` as on its route |
-| `show.flex_algo` | | `enabled`, the `configured` algorithms; per level the algorithms this system takes part in, and for each configured one the winning FAD with its origin, whether isis4r can run it, `participating`, the `reason` when not, every FAD offered (`candidates`, the winner first), the `routes` of each algorithm it takes part in (prefix, metric, next hops), and the `findings` on the FADs read |
+| `show.flex_algo` | | `enabled`, the `configured` algorithms; per level the algorithms this system takes part in, and for each configured one the winning FAD with its origin, whether isis4r can run it, `participating`, the `reason` when not, every FAD offered (`candidates`, the winner first), the `routes` of each algorithm it takes part in (prefix, metric, next hops, and `locator: true` for an SRv6 locator of the algorithm), and the `findings` on the FADs read |
 | `show.ti_lfa` | | `enabled`, the interfaces with `ti_lfa`; per level each protected interface with its neighbour, the mode, how many routes are protected, by ECMP, by the link as a fallback, and unprotected by reason, the `algorithm`, 0 or a flex-algo's, the `data_plane`, `mpls` or `srv6`, and the last computations' trees and milliseconds, all algorithms together (`docs/ti-lfa.md`) |
 | `show.segment_routing` | | `enabled`; the router ID, SRGB, SRLB and Adj-SIDs; per level each system's SRGB and algorithms, with its router ID, SRLB and Node-SID (`sid`, `prefix`, and `label`, the label this router takes it in) when it advertises them, the problems met, the findings by name (`docs/protocol-testing.md`), and the receive policy |
-| `show.srv6` | | `enabled`; the locators (name, prefix, algorithm, structure), the `interface` and `decap` setting, the receive policy, this router's SIDs (End and End.DT6 per locator, an End.X per adjacency Up with its interface and neighbour, and with forwarding each one's `kernel` state: `installed`; `refused`, by the kernel or for want of the neighbour's IPv6 address, which the log says; or `none`); `kernel`, whether isisd installs its SIDs as seg6local routes: `on`, `off` without forwarding, or `refused` with `kernel_reason` when the SRv6 interface is missing or down; the `msds` sent in TLV 242's Node MSD; per level each system's SRv6 Capabilities, algorithms, locators with their End SIDs, End.X SIDs, `ignored` when a strict policy refused them, and the findings by name (`docs/protocol-testing.md`) |
+| `show.srv6` | | `enabled`; the locators (name, prefix, algorithm, structure), the `interface` and `decap` setting, the receive policy, this router's SIDs (End and End.DT6 per locator, an End.X per adjacency Up with its interface and neighbour, each with its locator's `algorithm`, and with forwarding each one's `kernel` state: `installed`; `refused`, by the kernel or for want of the neighbour's IPv6 address, which the log says; or `none`); `kernel`, whether isisd installs its SIDs as seg6local routes: `on`, `off` without forwarding, or `refused` with `kernel_reason` when the SRv6 interface is missing or down; the `msds` sent in TLV 242's Node MSD; per level each system's SRv6 Capabilities, algorithms, locators with their End SIDs, End.X SIDs, `ignored` when a strict policy refused them, and the findings by name (`docs/protocol-testing.md`) |
 | `show.hostnames` | | system ID to hostname, from TLV 137 |
 | `show.log` | `count` | the last events |
 | `show.configuration` | | the configuration, keys masked |
@@ -408,7 +426,7 @@ Every method:
 | `policy.flex_algo` | `algorithm`, and any of `advertise`, `participate`, `priority`, `metric_type`, `exclude_any`, `include_any`, `include_all`, `exclude_srlg` | change a configured algorithm's FAD while running, checked as the file's `flex_algo` is; each level selects again, and the LSPs go out with the new FAD; `participate: false` stops taking part in it, `true` takes part again |
 | `link.attributes` | `interface`, and any of `affinity`, `delay`, `te_metric`, `srlg` | change an interface's link attributes for flex-algo while running, checked as the file's are; null removes one; the LSPs go out with the new ASLA, so each algorithm computes again; answers the interface's attributes |
 | `policy.ti_lfa` | `interface`, `mode` | TI-LFA on one interface while running: `off`, `link` or `node`, checked as the file's `ti_lfa` is; each level runs again, so the backups are computed, installed or withdrawn at once |
-| `policy.srv6` | `advertise`, a locator as the file's `srv6` writes one, or `withdraw`, its name | an SRv6 locator advertised or withdrawn while running, checked as the file's are; the last locator stays; the LSPs go out with it in TLV 27 and TLV 236 or without it, with its End and End.DT6 SIDs, which are installed or withdrawn with forwarding; End.X SIDs come from the first locator of algorithm 0; answers the locators |
+| `policy.srv6` | `advertise`, a locator as the file's `srv6` writes one, or `withdraw`, its name | an SRv6 locator advertised or withdrawn while running, checked as the file's are; the last locator stays; the LSPs go out with it in TLV 27, and TLV 236 for algorithm 0, or without it, with its End and End.DT6 SIDs, which are installed or withdrawn with forwarding; End.X SIDs come from the first locator of each algorithm; answers the locators |
 | `api.info` | | versions, every method, the last event number |
 | `events.subscribe` | `since` | turns the connection into a stream of events |
 | `events.unsubscribe` | | ends the stream |

@@ -76,6 +76,19 @@ module ISIS
 
       def participating?(algorithm) = @statuses[algorithm]&.participating || false
 
+      # The algorithms this system takes part in whose winning FAD keeps a
+      # link of its own with +attributes+ (Router#link_attributes: :affinity
+      # groups, :delay, :te_metric, :srlg) and IGP metric +metric+, by RFC
+      # 9350 section 13's rules (Calculation.flex_link). An SRv6 End.X SID
+      # per such algorithm goes on the link (section 14.2).
+      def keeping(attributes, metric)
+        a = attributes || {}
+        participating.select do |k|
+          !Calculation.flex_link(@statuses[k].winner, affinity: a[:affinity], srlg: a[:srlg], min_delay: a[:delay],
+                                                      te_metric: a[:te_metric], igp: metric).first.nil?
+        end
+      end
+
       # The FAD sub-TLVs this system advertises, from its configuration.
       def fads = @config.fads
 
@@ -89,6 +102,12 @@ module ISIS
         changed = before.values.select(&:participating).map(&:algorithm) != participating
         report(before, why) if why
         @originator&.changed("flex-algo: taking part in #{participating.empty? ? 'none' : participating.join(', ')}") if changed && why
+        # A new winning FAD may prune or keep this system's own links, so
+        # the End.X SIDs of an SRv6 flex-algo locator follow it (#keeping).
+        if !changed && why && winners(before) != winners(@statuses) && @originator.respond_to?(:srv6) &&
+           @originator.srv6&.flex?
+          @originator.changed("flex-algo: a winning FAD changed")
+        end
         changed
       end
 
@@ -98,6 +117,8 @@ module ISIS
       end
 
       private
+
+      def winners(statuses) = statuses.transform_values { _1.winner&.to_hash }
 
       # Each system's Definitions, System ID => Spf::Definitions, and the
       # findings on all of them: on its FADs, and on its prefixes'

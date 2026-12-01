@@ -144,7 +144,8 @@ class TestSpfSrv6 < Minitest::Test
     t = table(database(b: b))
     assert_equal [:locator_not_longest], t.findings.map(&:name)
     assert_equal :inconclusive, t.findings.first.channel
-    assert_match(/SID fc00:0:c:: of locator fc00:0:c::\/48: fc00:0:c::\/64 is a longer match/, t.findings.first.to_s)
+    assert_match(%r{SID fc00:0:c:: of locator fc00:0:c::/48 \(algorithm 0\): a prefix, fc00:0:c::/64, is a longer match},
+                 t.findings.first.to_s)
     assert_equal 1, t.node(id("c")).locators.first.end_sids.size
   end
 

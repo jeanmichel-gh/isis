@@ -246,7 +246,7 @@ class TestRouterFlexAlgo < Minitest::Test
   def test_refusals
     refuse = ->(c) { assert_raises(ArgumentError) { ISIS::Router.normalize(c) }.message }
     base = { segment_routing: {}, interfaces: [] }
-    assert_equal "flex_algo needs segment_routing", refuse.({ flex_algo: [{ algorithm: 128 }] })
+    assert_equal "flex_algo needs segment_routing or srv6", refuse.({ flex_algo: [{ algorithm: 128 }] })
     assert_equal "flex_algo: algorithm 127 is not in 128 to 255", refuse.(base.merge(flex_algo: [{ algorithm: 127 }]))
     assert_equal "flex_algo: algorithm 128 more than once",
                  refuse.(base.merge(flex_algo: [{ algorithm: 128 }, { algorithm: 128 }]))

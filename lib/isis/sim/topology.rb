@@ -41,6 +41,7 @@ module ISIS
     #   srv6:                       optional: SRv6 (RFC 9352) for every
     #     block: fc00:0::/32        simulated system with an IPv4 loopback
     #     structure: { block: 32, node: 16, function: 16, argument: 0 }
+    #     flex_blocks: { 128: fc00:80::/32 }   a block per flex-algo
     #
     # Flex-algo (docs/design/flex-algo.md, step 7), with isisd's keys: a
     # router's flex_algo list and algorithm_sids, the indexes of its
@@ -60,6 +61,15 @@ module ISIS
     # The simulator's own system takes isisd's srv6 in simulator:.
     # isis4r-sim installs nothing: the simulated systems have no data
     # plane (docs/design/srv6.md, "The simulator").
+    #
+    # With flex_algo too (docs/design/srv6.md, "Flex-algo locators"), a
+    # simulated system with a locator advertises one more per algorithm of
+    # its flex_algo: its flex_locators gives it, { 128: fc00:80:5::/48 },
+    # or it is numbered as the main one in that algorithm's flex_blocks.
+    # An algorithm with neither has no locator. In it an End and an
+    # End.DT6 SID, and an End.X SID per link of that algorithm, every link
+    # being kept, since a simulated system selects no FAD. As isisd, it
+    # goes in TLV 27 alone, never in TLV 236.
     #
     # With segment_routing, a grid's sids gives r1c1 that index and each
     # next system the next, row by row, on its loopback; a router's sid gives
@@ -89,7 +99,7 @@ module ISIS
       # +algorithm_sids+ the loopback's { algorithm => index }.
       System = Struct.new(:name, :system_id, :hostname, :levels, :areas, :attached, :overload, :loopback,
                           :prefixes, :externals, :lsp_buffer_size, :grid, :simulator, :sid, :srgb,
-                          :flex_algo, :flex, :algorithm_sids, :locator, keyword_init: true) do
+                          :flex_algo, :flex, :algorithm_sids, :locator, :flex_locators, keyword_init: true) do
         def simulator? = simulator ? true : false
       end
 
@@ -107,9 +117,9 @@ module ISIS
       TOP_KEYS = %w[simulator grid routers links segment_routing affinity_map srv6].freeze
       GRID_KEYS = %w[columns rows metric system_id_base loopbacks level areas sids].freeze
       ROUTER_KEYS = %w[name system_id hostname level areas attached overload loopback prefixes externals
-                       lsp_buffer_size sid srgb flex_algo algorithm_sids locator].freeze
+                       lsp_buffer_size sid srgb flex_algo algorithm_sids locator flex_locators].freeze
       SR_KEYS = %w[srgb srlb].freeze
-      SRV6_KEYS = %w[block structure].freeze
+      SRV6_KEYS = %w[block structure flex_blocks].freeze
       SRV6_BLOCK = "fc00:0::/32"
       SRV6_STRUCTURE = { block: 32, node: 16, function: 16, argument: 0 }.freeze
       PREFIX_KEYS = %w[prefix count metric].freeze
@@ -132,7 +142,8 @@ module ISIS
       # size] }, or nil when the file has none.
       attr_reader :segment_routing
       # The srv6 block as { block: "fc00::/32", structure: { block:, node:,
-      # function:, argument: } }, or nil when the file has none.
+      # function:, argument: } }, with flex_blocks: { 128 => "fc00:80::/32" }
+      # when the file gives them, or nil when the file has none.
       attr_reader :srv6
       # The affinity_map, names to groups, empty when the file has none.
       attr_reader :affinity_map
@@ -245,7 +256,8 @@ module ISIS
         if r.key?("flex_algo")
           begin
             sys.flex = FlexAlgoConfig.new(symbolize(r["flex_algo"]), affinity_map: @affinity_map,
-                                                                   segment_routing: @segment_routing ? true : false)
+                                                                   segment_routing: @segment_routing ? true : false,
+                                                                   srv6: @srv6 ? true : false)
             sys.flex_algo = r["flex_algo"]
           rescue ArgumentError => e
             return error("#{at}.flex_algo", e.message)
@@ -355,11 +367,40 @@ module ISIS
           unless a.prefix == structure[:block]
 
         Srv6::Local.locator({ name: "main", prefix: "#{a}/#{a.prefix + structure[:node]}", structure: structure }, 0)
+        flex = {}
+        return error("srv6.flex_blocks", "is a map of algorithm to block") unless h["flex_blocks"].nil? || h["flex_blocks"].is_a?(Hash)
+
+        (h["flex_blocks"] || {}).each do |k, text|
+          algorithm = Integer(k.to_s, exception: false)
+          return error("srv6.flex_blocks", "#{k} is not an algorithm, 128 to 255") unless algorithm&.between?(128, 255)
+
+          f = IPAddr.new(text.to_s)
+          return error("srv6.flex_blocks.#{k}", "#{text} is not a /#{structure[:block]} IPv6 prefix") \
+            unless f.ipv6? && text.to_s.include?("/") && f.prefix == structure[:block]
+
+          flex[algorithm] = "#{f}/#{f.prefix}"
+        end
         @srv6 = { block: "#{a}/#{a.prefix}", structure: structure }
+        @srv6[:flex_blocks] = flex unless flex.empty?
       rescue IPAddr::Error
         error("srv6.block", "#{block} is not an IPv6 prefix")
       rescue ArgumentError => e
         error("srv6", e.message.sub(/\Asrv6 locator main: /, ""))
+      end
+
+      # A router's flex_locators, { algorithm => prefix }, each for an
+      # algorithm of its flex_algo.
+      def read_flex_locators(sys, r, at)
+        return error("#{at}.flex_locators", "is a map of algorithm to locator") unless r["flex_locators"].is_a?(Hash)
+
+        sys.flex_locators = r["flex_locators"].to_h do |k, v|
+          algorithm = Integer(k.to_s, exception: false)
+          unless algorithm && sys.flex&.algorithms&.include?(algorithm)
+            error("#{at}.flex_locators", "#{k} is not an algorithm of its flex_algo")
+            next [k, nil]
+          end
+          [algorithm, v.to_s]
+        end.compact
       end
 
       # Each system's locator, given or numbered from its System ID; a
@@ -369,6 +410,7 @@ module ISIS
       def check_locators
         @systems.each do |sys|
           next error("#{sys.name}.locator", "needs an srv6 section") if sys.locator && !@srv6
+          next error("#{sys.name}.flex_locators", "needs an srv6 section") if sys.flex_locators&.any? && !@srv6
           next unless @srv6
           next error("#{sys.name}.locator", "needs an IPv4 loopback, the Router ID of its TLV 242") if sys.locator && !v4_loopback?(sys)
           next unless v4_loopback?(sys)
@@ -376,19 +418,47 @@ module ISIS
           sys.locator ||= numbered_locator(sys)
           next unless sys.locator
 
+          sys.flex_locators = flex_locators(sys)
           begin
-            Srv6::Local.from_config({ locators: [{ name: "main", prefix: sys.locator, structure: @srv6[:structure] }] },
-                                    ipv6: true, router_id: sys.loopback.split("/").first, prefixes: [],
-                                    ipv6_prefixes: sys.prefixes.select { _1.prefix.include?(":") }.map(&:to_h))
+            Srv6::Local.from_config({ locators: locator_list(sys) }, ipv6: true, router_id: sys.loopback.split("/").first,
+                                                                    prefixes: [], algorithms: sys.flex&.algorithms || [],
+                                                                    ipv6_prefixes: sys.prefixes.select { _1.prefix.include?(":") }.map(&:to_h))
           rescue ArgumentError => e
             error("#{sys.name}.locator", e.message.sub(/\Asrv6( locator main)?: /, ""))
           end
         end
-        @systems.select(&:locator).combination(2).each do |a, b|
-          next unless IPAddr.new(a.locator).include?(IPAddr.new(b.locator)) || IPAddr.new(b.locator).include?(IPAddr.new(a.locator))
+        return unless @srv6
 
-          error("#{b.name}.locator", "#{b.locator} overlaps #{a.name}'s #{a.locator}")
+        all = @systems.select(&:locator).flat_map { |s| locator_list(s).map { [s, _1[:prefix]] } }
+        all.combination(2).each do |(a, pa), (b, pb)|
+          next if a.equal?(b)
+          next unless IPAddr.new(pa).include?(IPAddr.new(pb)) || IPAddr.new(pb).include?(IPAddr.new(pa))
+
+          error("#{b.name}.locator", "#{pb} overlaps #{a.name}'s #{pa}")
         end
+      end
+
+      # A system's locators as Srv6::Local takes them: the main one, then
+      # one per algorithm of its flex_algo that has one.
+      def locator_list(sys)
+        [{ name: "main", prefix: sys.locator, structure: @srv6[:structure] }] +
+          (sys.flex_locators || {}).map do |k, prefix|
+            { name: "flex#{k}", prefix: prefix, algorithm: k, structure: @srv6[:structure] }
+          end
+      end
+
+      # A system's locator per algorithm of its flex_algo: its own, else
+      # numbered in that algorithm's flex_blocks as the main one is.
+      def flex_locators(sys)
+        given = sys.flex_locators || {}
+        (sys.flex&.algorithms || []).filter_map do |k|
+          next [k, given[k]] if given[k]
+
+          block = @srv6.fetch(:flex_blocks, {})[k] or next
+          main = IPAddr.new(sys.locator).to_i & ((1 << (128 - @srv6[:structure][:block])) - 1)
+          b = IPAddr.new(block)
+          [k, "#{IPAddr.new(b.to_i | main, Socket::AF_INET6)}/#{IPAddr.new(sys.locator).prefix}"]
+        end.to_h
       end
 
       def v4_loopback?(sys) = sys.loopback && !sys.loopback.include?(":")
@@ -517,6 +587,7 @@ module ISIS
         end
         read_flex(sys, r, at)
         sys.locator = r["locator"].to_s if r.key?("locator")
+        read_flex_locators(sys, r, at) if r.key?("flex_locators")
       end
 
       def prefixes(list, at)

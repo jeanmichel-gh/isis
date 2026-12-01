@@ -12,9 +12,9 @@ class TestSrv6Local < Minitest::Test
     { locators: locators }.merge(more)
   end
 
-  def local(srv6 = config, ipv6: true, router_id: "10.255.0.1", ipv6_prefixes: [], no_end_x: [])
+  def local(srv6 = config, ipv6: true, router_id: "10.255.0.1", ipv6_prefixes: [], no_end_x: [], algorithms: [])
     ISIS::Srv6::Local.from_config(srv6, ipv6: ipv6, router_id: router_id, prefixes: [], ipv6_prefixes: ipv6_prefixes,
-                                        no_end_x: no_end_x)
+                                        no_end_x: no_end_x, algorithms: algorithms)
   end
 
   def refused(pattern, srv6 = config, **opts)
@@ -79,7 +79,12 @@ class TestSrv6Local < Minitest::Test
             config(locators: [{ prefix: "fc00:0:1::/48", structure: STRUCTURE.merge(node: 8) }]))
     refused(/the structure is 144 bits, past 128/,
             config(locators: [{ prefix: "fc00:0:1::/48", structure: STRUCTURE.merge(function: 64, argument: 32) }]))
-    refused(/algorithm 0 only/, config(locators: [{ prefix: "fc00:0:1::/48", algorithm: 128, structure: STRUCTURE }]))
+    refused(/algorithm is 0 or one of flex_algo's, and flex_algo has none, not 128/,
+            config(locators: [{ prefix: "fc00:0:1::/48", algorithm: 128, structure: STRUCTURE }]))
+    refused(/algorithm is 0 or one of flex_algo's \(128\), not 129/,
+            config(locators: [{ prefix: "fc00:0:1::/48", algorithm: 129, structure: STRUCTURE }]), algorithms: [128])
+    refused(/not 1\z/, config(locators: [{ prefix: "fc00:0:1::/48", algorithm: 1, structure: STRUCTURE }]),
+            algorithms: [128])
     refused(/overlap/, config(locators: [{ name: "a", prefix: "fc00:0:1::/48", structure: STRUCTURE },
                                          { name: "b", prefix: "fc00:0:1:8000::/64",
                                            structure: { block: 48, node: 16, function: 16 } }]))
@@ -87,6 +92,38 @@ class TestSrv6Local < Minitest::Test
     refused(/bits set past \/48/, config(locators: [{ prefix: "fc00:0:1:1::/48", structure: STRUCTURE }]))
     refused(/unknown key nodes/, config(locators: [{ prefix: "fc00:0:1::/48", structure: STRUCTURE.merge(nodes: 1) }]))
     refused(/decap is true or false/, config(decap: "yes"))
+  end
+
+  FLEX = [{ name: "main", prefix: "fc00:0:1::/48", structure: STRUCTURE },
+          { name: "red", prefix: "fc00:80:1::/48", algorithm: 128, structure: STRUCTURE }].freeze
+
+  # A locator of flex-algo 128 (docs/design/srv6.md, "Flex-algo
+  # locators"): in TLV 27 only while 128 is taken part in, never in TLV
+  # 236; its End and End.DT6 at functions 0 and 1 of its own locator; an
+  # End.X of 128 on a link only when asked for, from function 2 of its
+  # locator, with 128 in the SID (RFC 9352 section 8).
+  def test_a_flex_algo_locator
+    l = local(config(locators: FLEX), algorithms: [128])
+    assert l.flex?
+    assert_equal ["fc00:0:1::/48"], l.locator_entries.map(&:locator)
+    assert_equal [["fc00:0:1::/48", 0], ["fc00:80:1::/48", 128]], l.locator_entries([128]).map { [_1.locator, _1.algorithm] }
+    assert_equal ["fc00:0:1::/48"], l.locator_prefixes.map { _1[:prefix] }
+    assert_equal [%w[fc00:80:1:: End], %w[fc00:80:1:1:: End.DT6]],
+                 l.locator_entries([128]).last.subtlvs_of(ISIS::SubTlv::Srv6EndSid).map { [_1.sid, _1.behavior_name] }
+
+    key = "\x00\x00\x00\x00\x00\x02".b
+    assert_equal [["fc00:0:1:2::", 0]], l.end_x_sids("eth1", key).map { [_1[:end_x_sid][:sid], _1[:end_x_sid][:algorithm]] }
+    assert_equal [["fc00:0:1:2::", 0], ["fc00:80:1:2::", 128]],
+                 l.end_x_sids("eth1", key, algorithms: [128]).map { [_1[:end_x_sid][:sid], _1[:end_x_sid][:algorithm]] }
+    lan = l.lan_end_x_sids("lan", [key], algorithms: [128]).map { [_1[:lan_end_x_sid][:sid], _1[:lan_end_x_sid][:algorithm]] }
+    assert_equal [["fc00:0:1:3::", 0], ["fc00:80:1:3::", 128]], lan
+    assert_equal [0, 0, 128, 128, 0, 0, 128, 128], l.sids.map { _1[:algorithm] }
+    assert_equal ["fc00:80:1:2::", "End.X", "red", 128], l.sids.find { _1[:sid] == "fc00:80:1:2::" }.values_at(:sid, :behavior, :locator, :algorithm)
+    # An algorithm without a locator gives no End.X SID.
+    assert_equal 1, l.end_x_sids("eth1", key, algorithms: [129]).size
+    e = assert_raises(ArgumentError) { l.advertise({ name: "x", prefix: "fc00:81:1::/48", algorithm: 130, structure: STRUCTURE }) }
+    assert_match(/not 130/, e.message)
+    assert_equal 128, l.advertise({ name: "x", prefix: "fc00:81:1::/48", algorithm: 128, structure: STRUCTURE }).algorithm
   end
 
   # Down from Level 2: D set, R added to the Prefix Attribute Flags, the
