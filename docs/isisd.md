@@ -116,6 +116,18 @@ installed. A FAPM in TLV 27 is ignored, a finding, `fapm_in_locator`
 K's graph, with K's SIDs only. Taking part or not is an event of kind
 `srv6`, `advertised` or `withdrawn`, with the locator and the algorithm.
 
+A locator with `usid: true` has RFC 9800's NEXT-CSID flavor
+(`docs/design/srv6.md`, "Step 9's design"): its End SID is a uN, End
+with NEXT-CSID (43), installed on the locator's /48 with `flavors
+next-csid lblen 32 nflen 16`, and each End.X a uA, End.X with NEXT-CSID
+(52), installed on its /64 with `nflen 32`, its node and function. Each
+goes out with the SID Structure that says so: argument 80 for the uN,
+whose function is 0, and 64 for a uA. End.DT6 keeps no flavor. Its
+structure must be `usid-f3216`, block 32, node 16, function 16,
+argument 0, the lengths RFC 9800 section 4.1 says an implementation
+"MUST support". isisd does not compress repair lists yet; a repair
+names a uN or a uA as a SID of its own, which the kernel forwards.
+
 ```yaml
 ipv6: true
 router_id: 10.255.0.1
@@ -415,7 +427,7 @@ Every method:
 | `show.flex_algo` | | `enabled`, the `configured` algorithms; per level the algorithms this system takes part in, and for each configured one the winning FAD with its origin, whether isis4r can run it, `participating`, the `reason` when not, every FAD offered (`candidates`, the winner first), the `routes` of each algorithm it takes part in (prefix, metric, next hops, and `locator: true` for an SRv6 locator of the algorithm), and the `findings` on the FADs read |
 | `show.ti_lfa` | | `enabled`, the interfaces with `ti_lfa`; per level each protected interface with its neighbour, the mode, how many routes are protected, by ECMP, by the link as a fallback, and unprotected by reason, the `algorithm`, 0 or a flex-algo's, the `data_plane`, `mpls` or `srv6`, and the last computations' trees and milliseconds, all algorithms together (`docs/ti-lfa.md`) |
 | `show.segment_routing` | | `enabled`; the router ID, SRGB, SRLB and Adj-SIDs; per level each system's SRGB and algorithms, with its router ID, SRLB and Node-SID (`sid`, `prefix`, and `label`, the label this router takes it in) when it advertises them, the problems met, the findings by name (`docs/protocol-testing.md`), and the receive policy |
-| `show.srv6` | | `enabled`; the locators (name, prefix, algorithm, structure), the `interface` and `decap` setting, the receive policy, this router's SIDs (End and End.DT6 per locator, an End.X per adjacency Up with its interface and neighbour, each with its locator's `algorithm`, and with forwarding each one's `kernel` state: `installed`; `refused`, by the kernel or for want of the neighbour's IPv6 address, which the log says; or `none`); `kernel`, whether isisd installs its SIDs as seg6local routes: `on`, `off` without forwarding, or `refused` with `kernel_reason` when the SRv6 interface is missing or down; the `msds` sent in TLV 242's Node MSD; per level each system's SRv6 Capabilities, algorithms, locators with their End SIDs, End.X SIDs, `ignored` when a strict policy refused them, and the findings by name (`docs/protocol-testing.md`) |
+| `show.srv6` | | `enabled`; the locators (name, prefix, algorithm, structure, and `usid: true` for a uSID one), the `interface` and `decap` setting, the receive policy, this router's SIDs (End and End.DT6 per locator, an End.X per adjacency Up with its interface and neighbour, each with its locator's `algorithm`; a uN or a uA with the `prefix` it is installed as, `flavor` `next-csid`, `lblen` and `nflen`; and with forwarding each one's `kernel` state: `installed`; `refused`, by the kernel or for want of the neighbour's IPv6 address, which the log says; or `none`); `kernel`, whether isisd installs its SIDs as seg6local routes: `on`, `off` without forwarding, or `refused` with `kernel_reason` when the SRv6 interface is missing or down; the `msds` sent in TLV 242's Node MSD; per level each system's SRv6 Capabilities, algorithms, locators with their End SIDs, End.X SIDs, `ignored` when a strict policy refused them, and the findings by name (`docs/protocol-testing.md`) |
 | `show.hostnames` | | system ID to hostname, from TLV 137 |
 | `show.log` | `count` | the last events |
 | `show.configuration` | | the configuration, keys masked |

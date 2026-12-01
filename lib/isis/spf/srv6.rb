@@ -77,8 +77,12 @@ module ISIS
 
       # One of this system's own SIDs in the table: +kind+ :end, :decap
       # (End.DT6) or :end_x, its locator's name and algorithm, and for
-      # End.X the Spf::Adjacency it leaves on.
-      Own = Struct.new(:sid, :behavior, :kind, :locator, :adjacency, :algorithm, keyword_init: true)
+      # End.X the Spf::Adjacency it leaves on. +length+ is the prefix it is
+      # installed as, 128 but for a uN or a uA, and +flavor+ the kernel's
+      # NEXT-CSID lengths, { lblen:, nflen: }, or nil (Srv6::Locator).
+      Own = Struct.new(:sid, :behavior, :kind, :locator, :adjacency, :algorithm, :length, :flavor, keyword_init: true) do
+        def prefix = "#{sid}/#{length || 128}"
+      end
 
       def self.behavior_text(number) = ISIS::Srv6.behavior_name(number).to_s
 
@@ -179,14 +183,14 @@ module ISIS
           algorithm = s.fetch(:algorithm, 0)
           next if !algorithm.zero? && sent && !sent.include?(s[:sid])
 
-          common = { sid: s[:sid], locator: s[:locator], algorithm: algorithm }
-          case s[:behavior]
-          when "End" then @own << Own.new(behavior: "End", kind: :end, **common)
-          when "End.DT6" then @own << Own.new(behavior: "End.DT6", kind: :decap, **common)
-          else
+          common = { sid: s[:sid], behavior: s[:behavior], kind: s[:kind], locator: s[:locator], algorithm: algorithm,
+                     length: s.fetch(:length, 128), flavor: s[:flavor] }
+          if s[:kind] == :end_x
             circuit, key = s[:adjacency]
             adj = up[[circuit.to_s, key.b]] or next
-            @own << Own.new(behavior: s[:behavior], kind: :end_x, adjacency: adj, **common)
+            @own << Own.new(adjacency: adj, **common)
+          else
+            @own << Own.new(**common)
           end
         end
       end

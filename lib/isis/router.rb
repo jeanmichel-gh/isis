@@ -38,6 +38,8 @@ module ISIS
   #                                 flex_algo (docs/design/srv6.md,
   #                                 "Flex-algo locators")
   #         structure: {block: 32, node: 16, function: 16, argument: 0}
+  #         usid: false             true: uN and uA, RFC 9800's NEXT-CSID,
+  #                                 with that structure only
   #     interface: sr0              the dummy the End and End.DT6 SIDs sit on
   #     decap: true                 an End.DT6 SID per locator
   #     receive_policy: rfc         rfc, strict or lenient (Validation)

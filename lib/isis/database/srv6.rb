@@ -8,10 +8,21 @@ module ISIS
     # for all SIDs provisioned on that node that have the matching
     # topology/algorithm"), with its SID structure (RFC 8986 section 3.1:
     # LOC:FUNCT:ARG, the locator being the block and the node).
+    #
+    # With +usid+, its End and End.X SIDs have RFC 9800's NEXT-CSID flavor
+    # (docs/design/srv6.md, "Step 9's design"): a uN, End with NEXT-CSID,
+    # matched on the locator, and a uA, End.X with NEXT-CSID, matched on
+    # its node and function, each with the SID Structure that says so
+    # (9800 section 6.1: "The AL is equal to 128-LBL-LNL-FL"). End.DT6
+    # keeps no flavor.
     class Locator
-      attr_reader :name, :prefix, :length, :algorithm, :block, :node, :function, :argument
+      attr_reader :name, :prefix, :length, :algorithm, :block, :node, :function, :argument, :usid
 
-      def initialize(name:, prefix:, algorithm:, block:, node:, function:, argument:)
+      # The SID kinds, :end, :end_x and :decap, and their behaviours.
+      BEHAVIORS = { end: "End", end_x: "End.X", decap: "End.DT6" }.freeze
+
+      def initialize(name:, prefix:, algorithm:, block:, node:, function:, argument:, usid: false)
+        @usid = usid ? true : false
         @name = name
         @prefix = prefix
         @length = Integer(prefix.split("/").last)
@@ -31,8 +42,42 @@ module ISIS
         IPAddr.new(base.to_i | (function << (128 - @length - @function)), Socket::AF_INET6).to_s
       end
 
-      # The SID Structure sub-sub-TLV, as a sub-TLV list keys it.
-      def structure = { sid_structure: { block: @block, node: @node, function: @function, argument: @argument } }
+      # The SID Structure sub-sub-TLV, as a sub-TLV list keys it, of a SID
+      # of +kind+: the locator's, but for a uN, no function, and for a uN
+      # and a uA, the argument the rest of the 128 bits.
+      def structure(kind = :decap)
+        s = { block: @block, node: @node, function: @function, argument: @argument }
+        if next_csid?(kind)
+          s[:function] = 0 if kind == :end
+          s[:argument] = 128 - s[:block] - s[:node] - s[:function]
+        end
+        { sid_structure: s }
+      end
+
+      # Whether a SID of +kind+ has the NEXT-CSID flavor.
+      def next_csid?(kind) = @usid && kind != :decap
+
+      # The behaviour of a SID of +kind+, by its registry name.
+      def behavior(kind) = next_csid?(kind) ? "#{BEHAVIORS.fetch(kind)} with NEXT-CSID" : BEHAVIORS.fetch(kind)
+
+      # The kernel's flavor of a SID of +kind+, { lblen:, nflen: }, or nil:
+      # nflen the CSID's length, the node for a uN, node and function for a
+      # uA, measured (docs/design/srv6.md, "Step 9, measured").
+      def flavor(kind)
+        return nil unless next_csid?(kind)
+
+        { lblen: @block, nflen: kind == :end ? @node : @node + @function }
+      end
+
+      # The length of the prefix a SID of +kind+ is installed as: the
+      # locator for a uN, its function too for a uA, 128 otherwise (RFC
+      # 9800 5.3: "a FIB entry that matches only the Locator and Function
+      # parts of the SID").
+      def sid_length(kind)
+        return 128 unless next_csid?(kind)
+
+        kind == :end ? @block + @node : @block + @node + @function
+      end
 
       def covers?(prefix)
         IPAddr.new(@prefix).include?(IPAddr.new(prefix.to_s))
@@ -43,8 +88,9 @@ module ISIS
       end
 
       def to_hash
-        { name: @name, prefix: @prefix, algorithm: @algorithm,
-          structure: { block: @block, node: @node, function: @function, argument: @argument } }
+        h = { name: @name, prefix: @prefix, algorithm: @algorithm,
+              structure: { block: @block, node: @node, function: @function, argument: @argument } }
+        @usid ? h.merge(usid: true) : h
       end
     end
 
@@ -65,7 +111,10 @@ module ISIS
       # The keys of the configuration's srv6 block, of a locator, and of a
       # locator's structure.
       KEYS = %i[locators interface decap receive_policy].freeze
-      LOCATOR_KEYS = %i[name prefix algorithm structure].freeze
+      LOCATOR_KEYS = %i[name prefix algorithm structure usid].freeze
+      # The one structure a uSID locator takes: usid-f3216, the lengths RFC
+      # 9800 section 4.1 says an implementation "MUST support".
+      USID_STRUCTURE = { block: 32, node: 16, function: 16, argument: 0 }.freeze
       STRUCTURE_KEYS = %i[block node function argument].freeze
       # The dummy device the End and End.DT6 SIDs sit on, FRR's default.
       INTERFACE = "sr0"
@@ -102,6 +151,7 @@ module ISIS
       #         prefix: fc00:0:1::/48
       #         algorithm: 0
       #         structure: { block: 32, node: 16, function: 16, argument: 0 }
+      #         usid: false         true: uN and uA (Locator), usid-f3216 only
       #     interface: sr0          the dummy the End and End.DT6 SIDs sit on
       #     decap: true             an End.DT6 SID per locator
       #     receive_policy: rfc     rfc, strict or lenient (Validation)
@@ -236,7 +286,14 @@ module ISIS
           raise ArgumentError, "#{where}: the structure is #{bits.values.sum} bits, past 128 (RFC 8986 section 3.1)"
         end
 
-        Locator.new(name: name, prefix: "#{a}/#{a.prefix}", algorithm: algorithm, **bits)
+        usid = l.fetch(:usid, false)
+        raise ArgumentError, "#{where}: usid is true or false, not #{usid.inspect}" unless [true, false].include?(usid)
+        if usid && bits != USID_STRUCTURE
+          raise ArgumentError, "#{where}: a usid locator's structure is block 32, node 16, function 16, argument 0 " \
+                               "(usid-f3216), not #{bits.values.join(', ')}"
+        end
+
+        Locator.new(name: name, prefix: "#{a}/#{a.prefix}", algorithm: algorithm, usid: usid, **bits)
       end
 
       # The SRv6 MSDs isisd sends in TLV 242's Node MSD sub-TLV (RFC 9352
@@ -283,8 +340,8 @@ module ISIS
       # TLV 236 (#locator_prefixes).
       def locator_entries(algorithms = [])
         advertised(algorithms).map do |l|
-          subs = [{ prefix_attribute_flags: {} }, end_sid(l, "End", END_FUNCTION)]
-          subs << end_sid(l, "End.DT6", DECAP_FUNCTION) if @decap
+          subs = [{ prefix_attribute_flags: {} }, end_sid(l, :end, END_FUNCTION)]
+          subs << end_sid(l, :decap, DECAP_FUNCTION) if @decap
           Tlv::Srv6Locator::Entry.new(locator: l.prefix, metric: 0, algorithm: l.algorithm, subtlvs: subs)
         end
       end
@@ -313,8 +370,8 @@ module ISIS
 
         ([0] + algorithms).filter_map do |a|
           l = adjacency_locator(a) or next
-          { end_x_sid: { behavior: "End.X", algorithm: l.algorithm, sid: l.sid(function(l, [circuit.to_s, key])),
-                         subtlvs: [l.structure] } }
+          { end_x_sid: { behavior: l.behavior(:end_x), algorithm: l.algorithm, sid: l.sid(function(l, [circuit.to_s, key])),
+                         subtlvs: [l.structure(:end_x)] } }
         end
       end
 
@@ -327,24 +384,29 @@ module ISIS
         ([0] + algorithms).flat_map do |a|
           l = adjacency_locator(a) or next []
           neighbors.map do |n|
-            { lan_end_x_sid: { neighbor: SystemId.from_bytes(n).to_s, behavior: "End.X", algorithm: l.algorithm,
-                               sid: l.sid(function(l, [circuit.to_s, n.b])), subtlvs: [l.structure] } }
+            { lan_end_x_sid: { neighbor: SystemId.from_bytes(n).to_s, behavior: l.behavior(:end_x), algorithm: l.algorithm,
+                               sid: l.sid(function(l, [circuit.to_s, n.b])), subtlvs: [l.structure(:end_x)] } }
           end
         end
       end
 
-      # The SIDs given out, as { sid:, behavior:, locator:, algorithm:,
-      # adjacency: }: each locator's End and End.DT6, then each End.X.
+      # The SIDs given out, as { sid:, kind:, behavior:, locator:,
+      # algorithm:, length:, flavor:, adjacency: }: each locator's End and
+      # End.DT6, then each End.X. +length+ is the prefix the SID is
+      # installed as, and +flavor+ the kernel's NEXT-CSID lengths or nil
+      # (Locator#sid_length and #flavor).
       def sids
+        sid = lambda do |l, kind, function, more = {}|
+          { sid: l.sid(function), kind: kind, behavior: l.behavior(kind), locator: l.name, algorithm: l.algorithm,
+            length: l.sid_length(kind), flavor: l.flavor(kind) }.merge(more)
+        end
         node = @locators.flat_map do |l|
-          list = [{ sid: l.sid(END_FUNCTION), behavior: "End", locator: l.name, algorithm: l.algorithm }]
-          list << { sid: l.sid(DECAP_FUNCTION), behavior: "End.DT6", locator: l.name, algorithm: l.algorithm } if @decap
+          list = [sid.(l, :end, END_FUNCTION)]
+          list << sid.(l, :decap, DECAP_FUNCTION) if @decap
           list
         end
         node + @locators.flat_map do |l|
-          @functions[l.name].map do |key, f|
-            { sid: l.sid(f), behavior: "End.X", locator: l.name, algorithm: l.algorithm, adjacency: key }
-          end
+          @functions[l.name].map { |key, f| sid.(l, :end_x, f, adjacency: key) }
         end
       end
 
@@ -372,8 +434,8 @@ module ISIS
 
       private
 
-      def end_sid(locator, behavior, function)
-        { end_sid: { behavior: behavior, sid: locator.sid(function), subtlvs: [locator.structure] } }
+      def end_sid(locator, kind, function)
+        { end_sid: { behavior: locator.behavior(kind), sid: locator.sid(function), subtlvs: [locator.structure(kind)] } }
       end
 
       # The lowest function from FIRST_END_X not given out in +locator+, the

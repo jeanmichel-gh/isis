@@ -367,6 +367,33 @@ class TestForwardingNetlink < Minitest::Test
                  "060015000700" "0000" "0800060015000000" "0800040002000000", body(m)
   end
 
+  # uSID (docs/design/srv6.md, "Step 9's design"): a uN on its locator's
+  # /48 and a uA on its /64, with SEG6_LOCAL_FLAVORS 0b80, nested, after
+  # the rest: SEG6_LOCAL_FLV_OPERATION 0100 holding 0x10, NEXT-CSID's bit
+  # (1 << 4), then LCBLOCK_BITS 0200 and LCNODE_FN_BITS 0300, a u8 each.
+  # iproute2 6.19 sent these encaps, captured with strace on Linux 7.0,
+  # 2026-12-01:
+  #
+  #   ip -6 route add fc00:0:2::/48 encap seg6local action End flavors next-csid lblen 32 nflen 16 dev sr0 proto 187 metric 21
+  #   ip -6 route add fc00:0:2:2::/64 encap seg6local action End.X nh6 fe80::1 oif v0 flavors next-csid lblen 32 nflen 32 dev v0 proto 187 metric 21
+  #
+  # The rtmsg's length octet is 30, /48, and 40, /64.
+  def test_a_un_sid_is_iproute2s
+    m = sid_netlink.seg6local_message("fc00:0:2::", "End with NEXT-CSID", 3, length: 48, flavor: { lblen: 32, nflen: 16 })
+    assert_equal "0a300000febb000100000000" "08000f00fe000000" "14000100fc000000000200000000000000000000" \
+                 "28001680" "0800010001000000" "1c000b80" "0800010010000000" "0500020020000000" "0500030010000000" \
+                 "060015000700" "0000" "0800060015000000" "0800040003000000", body(m)
+  end
+
+  def test_a_ua_sid_is_iproute2s
+    m = sid_netlink.seg6local_message("fc00:0:2:2::", "End.X with NEXT-CSID", 2, nh6: "fe80::1", length: 64,
+                                                                                flavor: { lblen: 32, nflen: 32 })
+    assert_equal "0a400000febb000100000000" "08000f00fe000000" "14000100fc000000000200020000000000000000" \
+                 "44001680" "0800010002000000" "14000500fe800000000000000000000000000001" "0800070002000000" \
+                 "1c000b80" "0800010010000000" "0500020020000000" "0500030020000000" \
+                 "060015000700" "0000" "0800060015000000" "0800040002000000", body(m)
+  end
+
   # apply: End and End.DT6 on the device the operation names, End.X on its
   # adjacency's interface to the neighbour's link-local address; a
   # withdrawal is the /128 at the adapter's priority.

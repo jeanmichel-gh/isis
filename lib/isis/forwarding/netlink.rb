@@ -74,6 +74,14 @@ module ISIS
       # The kernel's action numbers, which are not RFC 8986's codepoints:
       # End.X is 2 here and 5 in the registry, End.DT6 7 and 18.
       SEG6_LOCAL_ACTIONS = { "End" => 1, "End.X" => 2, "End.DT6" => 7 }.freeze
+      # The nested flavors attribute and its members, and the NEXT-CSID
+      # operation's bit, 1 << SEG6_LOCAL_FLV_OP_NEXT_CSID (4), from
+      # linux/seg6_local.h; lblen and nflen are one octet each.
+      SEG6_LOCAL_FLAVORS = 11
+      SEG6_LOCAL_FLV_OPERATION = 1
+      SEG6_LOCAL_FLV_LCBLOCK_BITS = 2
+      SEG6_LOCAL_FLV_LCNODE_FN_BITS = 3
+      SEG6_LOCAL_FLV_NEXT_CSID = 1 << 4
       # SRv6 encapsulation, linux/lwtunnel.h and seg6_iptunnel.h: the
       # SEG6_IPTUNNEL_SRH attribute, a u32 mode then an SRH (seg6.h); the
       # modes encap 1 and encap.red 3.
@@ -172,12 +180,14 @@ module ISIS
       end
 
       # One of this system's SRv6 SIDs in or out (Spf::Srv6's own SIDs): a
-      # seg6local /128 at this adapter's priority. End and End.DT6 sit on
-      # the SRv6 dummy, +operation.device+; an End.X on its adjacency's
-      # interface, to the neighbour's IPv6 address, its link-local one.
+      # seg6local route at this adapter's priority, a /128, or for a uN or
+      # a uA its locator or its locator and function, with the NEXT-CSID
+      # flavor. End and End.DT6 sit on the SRv6 dummy, +operation.device+;
+      # an End.X on its adjacency's interface, to the neighbour's IPv6
+      # address, its link-local one.
       def apply_sid(operation)
         own = operation.sid
-        prefix = "#{own.sid}/128"
+        prefix = own.prefix
         message =
           if operation.kind == :withdraw
             delete_message(:ipv6, prefix)
@@ -188,9 +198,10 @@ module ISIS
               return false
             end
             oif = ifindex(@interfaces.fetch(own.adjacency.circuit, own.adjacency.circuit))
-            seg6local_message(own.sid, own.behavior, oif, nh6: nh6)
+            seg6local_message(own.sid, own.behavior, oif, nh6: nh6, length: own.length || 128, flavor: own.flavor)
           else
-            seg6local_message(own.sid, own.behavior, ifindex(operation.device))
+            seg6local_message(own.sid, own.behavior, ifindex(operation.device), length: own.length || 128,
+                                                                                 flavor: own.flavor)
           end
         @log.debug("netlink #{operation}, priority #{@priority}")
         request(message, operation.to_s)
@@ -289,16 +300,31 @@ module ISIS
       # 21`, and for End.X with `nh6 NH oif IF dev IF`, and End.DT6 with
       # `table 254`, captured with strace in a network namespace on Linux
       # 7.0 (2026-11-28), with RTA_TABLE first as every message here has it.
-      def seg6local_message(sid, behavior, ifindex, nh6: nil, priority: @priority)
-        action = SEG6_LOCAL_ACTIONS.fetch(behavior) { raise ArgumentError, "no seg6local action for #{behavior}" }
+      #
+      # With +flavor+, { lblen:, nflen: }, the NEXT-CSID flavor after the
+      # rest: SEG6_LOCAL_FLAVORS, nested, holding the operation's bit as a
+      # u32, then lblen and nflen as a u8 each, the layout of iproute2
+      # 6.19's `... flavors next-csid lblen 32 nflen 16` for End, and with
+      # `nh6 NH oif IF` before it for End.X, captured with strace on Linux
+      # 7.0 (2026-12-01). The behaviour goes by its base: End with
+      # NEXT-CSID is End to the kernel. +length+ is the prefix's.
+      def seg6local_message(sid, behavior, ifindex, nh6: nil, priority: @priority, length: 128, flavor: nil)
+        base = ISIS::Srv6::BY_NAME[behavior]&.base || behavior
+        action = SEG6_LOCAL_ACTIONS.fetch(base) { raise ArgumentError, "no seg6local action for #{behavior}" }
         local = attr(SEG6_LOCAL_ACTION, [action].pack("L"))
-        local += attr(SEG6_LOCAL_TABLE, [RT_TABLE_MAIN].pack("L")) if behavior == "End.DT6"
+        local += attr(SEG6_LOCAL_TABLE, [RT_TABLE_MAIN].pack("L")) if base == "End.DT6"
         local += attr(SEG6_LOCAL_NH6, IPAddr.new(nh6).hton) + attr(SEG6_LOCAL_OIF, [ifindex].pack("l")) if nh6
+        if flavor
+          local += attr(SEG6_LOCAL_FLAVORS | NLA_F_NESTED,
+                        attr(SEG6_LOCAL_FLV_OPERATION, [SEG6_LOCAL_FLV_NEXT_CSID].pack("L")) +
+                        attr(SEG6_LOCAL_FLV_LCBLOCK_BITS, [flavor[:lblen]].pack("C")) +
+                        attr(SEG6_LOCAL_FLV_LCNODE_FN_BITS, [flavor[:nflen]].pack("C")))
+        end
         attrs = attr(RTA_TABLE, [@table].pack("L")) + attr(RTA_DST, IPAddr.new(sid).hton) +
                 attr(RTA_ENCAP | NLA_F_NESTED, local) + attr(RTA_ENCAP_TYPE, [LWTUNNEL_ENCAP_SEG6_LOCAL].pack("S")) +
                 attr(RTA_PRIORITY, [priority].pack("L")) + attr(RTA_OIF, [ifindex].pack("l"))
         header(RTM_NEWROUTE, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE,
-               rtmsg(:ipv6, 128, RT_SCOPE_UNIVERSE, RTN_UNICAST) + attrs)
+               rtmsg(:ipv6, length, RT_SCOPE_UNIVERSE, RTN_UNICAST) + attrs)
       end
 
       # RTM_NEWROUTE for +prefix+ through an SRv6 encapsulation of +sids+,
