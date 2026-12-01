@@ -228,6 +228,34 @@ class TestRouterSrv6 < Minitest::Test
                  host.adapters[1].operations.grep(ISIS::Forwarding::SidOperation).map { [_1.kind, _1.sid.sid] }
   end
 
+  # Step 9a: a uSID locator. a's uN and uA go to the adapter at their
+  # lengths with the NEXT-CSID flavor, its End.DT6 a /128 with none; b
+  # reads them as a's, 43 and 52, with no finding, routes to a's locator,
+  # and names the uN in show.srv6. show.srv6 gives a's locator usid and
+  # each flavored SID's prefix and lengths.
+  def test_a_usid_locator
+    usid = { locators: [{ name: "main", prefix: "fc00:0:1::/48", usid: true, structure: STRUCTURE }] }
+    a, b = pair({ forwarding: true, srv6: usid })
+    ops = @hosts.first.adapters[1].operations.grep(ISIS::Forwarding::SidOperation)
+    assert_equal [["fc00:0:1::/48", "End with NEXT-CSID", { lblen: 32, nflen: 16 }],
+                  ["fc00:0:1:1::/128", "End.DT6", nil],
+                  ["fc00:0:1:2::/64", "End.X with NEXT-CSID", { lblen: 32, nflen: 32 }]],
+                 ops.map { [_1.sid.prefix, _1.sid.behavior, _1.sid.flavor] }
+    assert_equal "install SID fc00:0:1::/48 End with NEXT-CSID next-csid lblen 32 nflen 16 on sr0", ops.first.to_s
+
+    node = b.decisions[1].srv6_table.node((ISIS::Pdu.dotted_octets("0000.0000.0001") + "\x00".b).b)
+    assert_equal [[43, "fc00:0:1::"], [18, "fc00:0:1:1::"]], node.locators.first.end_sids.map { [_1.behavior, _1.sid] }
+    assert_equal [[52, "fc00:0:1:2::"]], node.end_x_sids.map { [_1.behavior, _1.sid] }
+    assert_empty b.decisions[1].srv6_table.findings
+    assert_equal 10, b.decisions[1].routes.fetch("fc00:0:1::/48").metric
+
+    s = ISIS::Daemon::Views.new(a).srv6
+    assert_equal true, s[:locators].first[:usid]
+    un = s[:sids].find { _1[:kind] == "end" }
+    assert_equal ["fc00:0:1::/48", "next-csid", 32, 16, "installed"], un.values_at(:prefix, :flavor, :lblen, :nflen, :kernel)
+    refute s[:sids].find { _1[:kind] == "decap" }.key?(:flavor)
+  end
+
   def locators_held(r, by) = grep(held(r, by), ISIS::Tlv::Srv6Locator).flat_map(&:entries).map(&:locator)
 
   def prefixes_held(r, by)

@@ -797,6 +797,103 @@ What step 5 decided where the design leaves room:
 - **Node protection** runs as for MPLS, the same `ti_lfa: node` and link
   fallback; the gate measures a link.
 
+## Step 9, measured
+
+ospflab, Linux 7.0.0-43-generic, iproute2 6.19.0, 2026-12-01, before
+any uSID code. Three network namespaces, S, B and D, in a line, deleted
+after; no lab was touched. The block is `fc00:0::/32`, B's locator
+`fc00:0:2::/48` and D's `fc00:0:3::/48`, 32, 16, 16 as `usid-f3216`.
+S sends H.Encaps.Red to D's loopback, D answers plainly, and a capture
+on D's interface gives the outer Destination Address after B.
+
+On B and D, the uN, as FRR 10.7.1 installs it:
+
+```
+fc00:0:2::/48  encap seg6local action End flavors next-csid lblen 32 nflen 16 dev sr0
+```
+
+On D, the End.DT6 with no flavor, and the local route step 5 found it
+needs, at a metric under the kernel's own route to the address (256);
+at 1024 the kernel's won and D answered "unreachable route":
+
+```
+fc00:0:3:1::  encap seg6local action End.DT6 table main dev sr0
+local 2001:db8:ff::3 dev lo table main metric 1
+```
+
+B's uA to D was tried three ways, each with `nh6` D's address:
+
+| Case | Segments | DA at D | Pings |
+| --- | --- | --- | --- |
+| uN(B), End.DT6(D), not compressed | `fc00:0:2::`, `fc00:0:3:1::` | `fc00:0:3:1::` | 3 of 3 |
+| one container: uN(B), D's End.DT6 | `fc00:0:2:3:1::` | `fc00:0:3:1::` | 3 of 3 |
+| one container: uN(B), uN(D), End.DT6 at `fc00:0:3:d000::/64` | `fc00:0:2:3:d000::` | `fc00:0:3:d000::` | 3 of 3 |
+| uA `fc00:0:2:e000::/64` with `nflen 16`, FRR's form, in a container | `fc00:0:2:e000:3:1::` | `fc00:0:e000:3:1::` | 0 of 3 |
+| the same uA alone, then End.DT6 | `fc00:0:2:e000::`, `fc00:0:3:1::` | `fc00:0:e000::` | 0 of 3 |
+| uA `/64` with `nflen 32`, in a container | `fc00:0:2:e000:3:1::` | `fc00:0:3:1::` | 3 of 3 |
+| the same uA alone, then End.DT6 | `fc00:0:2:e000::`, `fc00:0:3:1::` | `fc00:0:3:1::` | 3 of 3 |
+| the same uA, uN(D), End.DT6 `d000` | `fc00:0:2:e000:3:d000::` | `fc00:0:3:d000::` | 3 of 3 |
+| uA as a local CSID, `fc00:0:e000::/48` `nflen 16`, after uN(B) | `fc00:0:2:e000:3:1::` | `fc00:0:3:1::` | 3 of 3 |
+
+What this shows:
+
+- **`nflen` is how far the kernel shifts.** With the uA at `/64` and
+  `nflen 16`, the kernel takes the uA's function as the next CSID: the
+  DA leaves B as `fc00:0:e000::`, which nothing routes. That is the
+  route FRR 10.7.1 installed for its uA ("Measured on FRR 10.7.1"),
+  whose SID Structure says node 16 and function 16. Whether FRR itself
+  then drops a packet sent to its uA was not measured here: only the
+  route it installed, in our kernel. The fault matrix's uSID entry
+  measures FRR (step 9b).
+- **With `nflen` the uA's node and function, 32, it works** alone and
+  compressed, as does RFC 9800 5.2's local CSID after the uN. The first
+  matches the SID Structure isisd advertises with the SID, so a source
+  that compresses by RFC 9800 6.2 (S03, the SID's own LNFL) builds what
+  the kernel forwards.
+- **A plain End.DT6 can end a container** (9800 4.1: "the last CSID in
+  the sequence is not required to have the NEXT-CSID flavor"): a `/128`
+  at its function, taken by 6.2's S12.
+
+### Step 9's design
+
+From the measurement above, and from I3, "with `lblen` and `nflen` from
+the structure":
+
+- **Configuration.** A locator takes `usid: true`, the structure
+  `usid-f3216`: block 32, node 16, function 16, argument 0, the lengths
+  RFC 9800 section 4.1 says an implementation "MUST support". Other
+  lengths with `usid` are refused, by name, until a lab needs them.
+- **uN**: End with NEXT-CSID, behaviour 43, the SID the locator with
+  function 0, installed as the locator's `/48`, `flavors next-csid lblen
+  32 nflen 16` on the dummy. Its SID Structure: block 32, node 16,
+  function 0, argument 80 (RFC 9800 6.1: "The AL is equal to
+  128-LBL-LNL-FL").
+- **uA**: End.X with NEXT-CSID, behaviour 52, one per adjacency and
+  algorithm, at the same functions as End.X today, from 2, installed as
+  a `/64`, `flavors next-csid lblen 32 nflen 32`, to the neighbour's
+  link-local address with `oif`. Its SID Structure: 32, 16, 16, 64. Not
+  FRR's `nflen 16`, which the measurement above found to mangle the DA.
+- **End.DT6** stays behaviour 18 at function 1, a `/128`, structure 32,
+  16, 16, 0: the CSID a repair ends on, by S12.
+- **Reading** needs nothing new: the codec reads 43 and 52, and the
+  locator routes the same.
+- **Step 9a** is the above: configuration, origination, the kernel, the
+  view. Built 2026-12-01: `usid: true` on a locator, refused with any
+  other structure; the uN, uA and End.DT6 with their behaviours and SID
+  Structures; `Forwarding::Netlink` writes the NEXT-CSID flavor as
+  iproute2 6.19 does, captured with strace; `show.srv6` gives a locator
+  `usid` and a flavored SID its `prefix`, `lblen` and `nflen`.
+  `test/interop/kernel_usid_test.rb` installs them through isisd on
+  `ti_lfa_p_and_q_adjacent` and pings D's loopback from S through B's
+  uA and D's End.DT6, in one container and as two SIDs. A repair still
+  names each SID uncompressed, which the kernel forwards (the table
+  above, uA alone). **Step 9b** compresses TI-LFA's repair lists by RFC 9800 6.2:
+  consecutive NEXT-CSID SIDs whose structure 6.1 calls valid, in
+  containers, the End.DT6 taken in by S12; a SID with an invalid
+  structure, FRR's with argument 0, goes uncompressed. Then the fault
+  catalog's third SRv6 topology, a repair through a uSID node, against
+  FRR.
+
 ## The design
 
 ### Wire format
@@ -1374,7 +1471,9 @@ One pull request each, in order. Each is small.
    and End.X SIDs per algorithm, the locator route from K's tree, TI-LFA
    per algorithm over SRv6. Built 2026-12-01 ("Flex-algo locators").
 9. **uSID**, RFC 9800's NEXT-CSID: uN and uA instantiated with
-    `flavors next-csid`, and compressed repair lists (9800 6.2).
+    `flavors next-csid`, and compressed repair lists (9800 6.2). Measured
+    first ("Step 9, measured"), then in two: 9a, the SIDs, built
+    2026-12-01; 9b, the compressed repair lists and the uSID topology.
 
 Then routescope's `docs/design/srv6-views.md`, then its pull requests,
 and the labs in CI there. Then the BGP half.

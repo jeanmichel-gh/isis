@@ -39,10 +39,14 @@ module ISIS
     # End and End.DT6 SIDs sit on (docs/design/srv6.md, "Forwarding").
     SidOperation = Struct.new(:kind, :sid, :device, keyword_init: true) do
       def to_s
-        return "withdraw SID #{sid.sid} #{sid.behavior}" if kind == :withdraw
+        # A /128 is named by its SID alone, as before uSID; a uN or a uA by
+        # the prefix it is installed as.
+        name = sid.flavor ? sid.prefix : sid.sid
+        return "withdraw SID #{name} #{sid.behavior}" if kind == :withdraw
 
         where = sid.adjacency ? "via #{sid.adjacency.address6 || 'no address'} on #{sid.adjacency.circuit}" : "on #{device}"
-        "#{kind} SID #{sid.sid} #{sid.behavior} #{where}"
+        flavor = sid.flavor ? " next-csid lblen #{sid.flavor[:lblen]} nflen #{sid.flavor[:nflen]}" : ""
+        "#{kind} SID #{name} #{sid.behavior}#{flavor} #{where}"
       end
     end
 
@@ -198,6 +202,9 @@ module ISIS
         want.keys.sort_by { by_address(_1) }.each do |sid|
           next if @installed[sid] && same?(@installed[sid], want[sid])
 
+          # A route at another prefix length is another route: the old one
+          # goes first (a locator made uSID, or no longer).
+          withdraw(@installed.delete(sid)) if @installed[sid] && @installed[sid].prefix != want[sid].prefix
           install(want[sid])
         end
       end
@@ -218,9 +225,10 @@ module ISIS
         end
       end
 
-      # The same seg6local route: behaviour, interface and next hop.
+      # The same seg6local route: prefix, behaviour, flavor, interface and
+      # next hop.
       def same?(a, b)
-        key = ->(o) { [o.behavior, o.adjacency&.circuit, o.adjacency&.address6] }
+        key = ->(o) { [o.prefix, o.behavior, o.flavor, o.adjacency&.circuit, o.adjacency&.address6] }
         key.(a) == key.(b)
       end
 

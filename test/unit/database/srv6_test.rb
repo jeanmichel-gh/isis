@@ -126,6 +126,40 @@ class TestSrv6Local < Minitest::Test
     assert_equal 128, l.advertise({ name: "x", prefix: "fc00:81:1::/48", algorithm: 128, structure: STRUCTURE }).algorithm
   end
 
+  USID = [{ name: "main", prefix: "fc00:0:1::/48", usid: true, structure: STRUCTURE }].freeze
+
+  # A uSID locator (docs/design/srv6.md, "Step 9's design"): its End SID
+  # a uN, End with NEXT-CSID, 43, whose SID Structure has no function and
+  # the argument the rest, 80 (RFC 9800 6.1); End.DT6 as before; End.X a
+  # uA, End.X with NEXT-CSID, 52, argument 64. Each installed at its
+  # length with the kernel's lengths, measured in step 9.
+  #
+  # The End SID sub-TLV by RFC 9352 7.2 and 9, this reader's arithmetic:
+  # 05, length 1a (26: flags 1, behaviour 2, SID 16, sub-sub-TLV length 1,
+  # SID Structure 6); flags 00; behaviour 002b; the SID; 06; then 01 04,
+  # block 20, node 10, function 00, argument 50.
+  def test_a_usid_locator
+    l = local(config(locators: USID))
+    e = l.locator_entries.first
+    end_sid, decap = e.subtlvs_of(ISIS::SubTlv::Srv6EndSid)
+    assert_equal "051a" "00" "002b" "fc000000000100000000000000000000" "06" "010420100050", end_sid.to_shex
+    assert_equal [18, [32, 16, 16, 0]], [decap.behavior, decap.structure.to_hash.values]
+    x = ISIS::SubTlv::Srv6EndXSid.new(l.end_x_sids("eth1", "\x00\x00\x00\x00\x00\x02".b).first[:end_x_sid])
+    assert_equal [52, "fc00:0:1:2::", [32, 16, 16, 64]], [x.behavior, x.sid, x.structure.to_hash.values]
+    by_kind = l.sids.to_h { [_1[:kind], _1.slice(:behavior, :length, :flavor)] }
+    assert_equal({ behavior: "End with NEXT-CSID", length: 48, flavor: { lblen: 32, nflen: 16 } }, by_kind[:end])
+    assert_equal({ behavior: "End.DT6", length: 128, flavor: nil }, by_kind[:decap])
+    assert_equal({ behavior: "End.X with NEXT-CSID", length: 64, flavor: { lblen: 32, nflen: 32 } }, by_kind[:end_x])
+    assert_equal true, l.locators.first.to_hash[:usid]
+    refute local.locators.first.to_hash.key?(:usid)
+  end
+
+  def test_usid_refusals
+    refused(/a usid locator's structure is block 32, node 16, function 16, argument 0 \(usid-f3216\), not 32, 16, 24, 0/,
+            config(locators: [{ prefix: "fc00:0:1::/48", usid: true, structure: STRUCTURE.merge(function: 24) }]))
+    refused(/usid is true or false, not "yes"/, config(locators: [{ prefix: "fc00:0:1::/48", usid: "yes", structure: STRUCTURE }]))
+  end
+
   # Down from Level 2: D set, R added to the Prefix Attribute Flags, the
   # others kept, the SIDs kept. Up from Level 1: D as it came, R. With no
   # Prefix Attribute Flags, one is added: section 7.1's MUST.

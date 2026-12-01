@@ -258,6 +258,9 @@ module ISIS
         fwd = @router.srv6_forwarding
         own = own.uniq { [_1.sid, _1.adjacency&.circuit] }.map do |s|
           row = { sid: s.sid, behavior: s.behavior, kind: s.kind.to_s, locator: s.locator, algorithm: s.algorithm || 0 }
+          # A uN or a uA: the prefix it is installed as, and the kernel's
+          # NEXT-CSID lengths (docs/design/srv6.md, "Step 9's design").
+          row.merge!(prefix: s.prefix, flavor: "next-csid", lblen: s.flavor[:lblen], nflen: s.flavor[:nflen]) if s.flavor
           if s.adjacency
             id = SystemId.from_bytes(s.adjacency.neighbor).to_s
             row.merge!(interface: interface_of(s.adjacency.circuit), neighbor: names.fetch(id, id))
@@ -271,8 +274,9 @@ module ISIS
                  end
         { enabled: true,
           locators: local.locators.map do |l|
-            { name: l.name, prefix: l.prefix, algorithm: l.algorithm,
-              structure: { block: l.block, node: l.node, function: l.function, argument: l.argument } }
+            h = { name: l.name, prefix: l.prefix, algorithm: l.algorithm,
+                  structure: { block: l.block, node: l.node, function: l.function, argument: l.argument } }
+            l.usid ? h.merge(usid: true) : h
           end,
           interface: local.interface, decap: local.decap, receive_policy: local.receive_policy.to_s, **kernel,
           msds: Srv6::Local::MSDS.map { |t, v| { type: t, name: SubTlv::Msd::TYPES[t], value: v } }, sids: own,
