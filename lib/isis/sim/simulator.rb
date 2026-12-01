@@ -759,10 +759,11 @@ module ISIS
         return nil unless @topology.srv6 && sys.locator
 
         structure = @topology.srv6[:structure]
+        usid = @topology.srv6[:usid] ? { usid: true } : {}
         algorithms = sys.flex&.algorithms || []
-        locators = [Srv6::Local.locator({ name: "main", prefix: sys.locator, structure: structure }, 0)] +
+        locators = [Srv6::Local.locator({ name: "main", prefix: sys.locator, structure: structure, **usid }, 0)] +
                    (sys.flex_locators || {}).map do |k, prefix|
-                     Srv6::Local.locator({ name: "flex#{k}", prefix: prefix, algorithm: k, structure: structure }, 0,
+                     Srv6::Local.locator({ name: "flex#{k}", prefix: prefix, algorithm: k, structure: structure, **usid }, 0,
                                          algorithms: algorithms)
                    end
         Srv6::Local.new(locators: locators, router_id: sys.loopback.split("/").first, first_end_x: first_end_x,

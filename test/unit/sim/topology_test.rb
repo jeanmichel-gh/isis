@@ -303,5 +303,16 @@ class TestSimTopology < Minitest::Test
     v6 = base.merge("srv6" => {}, "routers" => [{ "name" => "a", "system_id" => "0000.0000.0001", "loopback" => "2001:db8::1",
                                                    "locator" => "fc00:0:1::/48" }])
     assert_match(/a.locator: needs an IPv4 loopback/, refused(v6))
+    assert_match(/srv6.usid: is true or false/, refused(base.merge("srv6" => { "usid" => "yes" })))
+    assert_match(/srv6: .*usid/, refused(base.merge("srv6" => { "usid" => true, "block" => "fd00:1::/40",
+                                                                "structure" => { "block" => 40, "node" => 24 } })))
+  end
+
+  # usid: true makes every locator uSID, and reads again the same.
+  def test_srv6_usid
+    t = grid("srv6" => { "usid" => true }, "grid" => { "columns" => 2, "rows" => 1, "loopbacks" => "10.200.0.0/24" })
+    assert_equal true, t.srv6[:usid]
+    again = ISIS::Sim::Topology.from_hash(t.to_h)
+    assert_equal t.srv6, again.srv6
   end
 end

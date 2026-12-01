@@ -166,6 +166,8 @@ measured in the kernel, which the RFC does not give: the list ends
 in Q's End.DT6, and the kernel routes the packet by its first SID,
 so the PLR's own route to that SID must avoid the failure.
 `ti_lfa_srv6_no_decap_sid` is SRv6's own: its Q sends no End.DT6.
+The two `ti_lfa_srv6_usid` entries run with every locator uSID, and
+the repair compressed by RFC 9800 6.2: `uSID[...]` is one container.
 On `ti_lfa_neighbor` a backup through N with no SID agrees too, as
 5.1's repair list is empty; isisd sends N's End.DT6 there all the
 same, as on every list.
@@ -182,6 +184,8 @@ same, as on every list.
 | `ti_lfa_overload` | the only other path crosses B, overloaded: no transit, so no repair | unprotected, no_path | unprotected, no_path | no backup |
 | `ti_lfa_too_deep` | P and Q 30 hops apart: 31 labels, past the kernel's 30 | via A0: End.X(A0-A1), End.X(A1-A2), ... End.DT6(A30) (31 SIDs) | via A0: End.X(A0-A1), End.X(A1-A2), ... End.DT6(A30) (31 SIDs) | **no backup** |
 | `ti_lfa_srv6_no_decap_sid` | B is P and Q, as in ti_lfa_pq_node, but sends no End.DT6: no repair | unprotected, no_decap_sid | unprotected, no_decap_sid | no backup |
+| `ti_lfa_srv6_usid` | ti_lfa_p_and_q_adjacent over uSID: B's uA to D and D's End.DT6 in one container | via A: uSID[End.X(B-D) End.DT6(D)] | via A: uSID[End.X(B-D) End.DT6(D)] | **no backup** |
+| `ti_lfa_srv6_usid_figure_1` | ti_lfa_figure_1 over uSID: three CSIDs fill one container, End.DT6 apart | via N2: uSID[End(N2) End.X(R1-R2) End.X(R2-R3)], End.DT6(R3) | via N2: uSID[End(N2) End.X(R1-R2) End.X(R2-R3)], End.DT6(R3) | **no backup** |
 
 On `ti_lfa_figure_2`, R2's route to R7's locator, and to every SID
 of R7's, crosses R3, the node that failed, so no first SID can carry

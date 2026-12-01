@@ -33,7 +33,7 @@ class TestSpfSrv6Backups < Minitest::Test
 
   # Routers joined by +links+, [x, y, metric], each a wire named xy; s's
   # interface to f has ti_lfa. +more+ is merged into one router's file.
-  def build(links, more: {}, segment_routing: false)
+  def build(links, more: {}, segment_routing: false, usid: false)
     ifaces = Hash.new { |h, k| h[k] = [] }
     links.each do |x, y, metric|
       [x, y].each do |id|
@@ -48,7 +48,7 @@ class TestSpfSrv6Backups < Minitest::Test
                forwarding: true, ipv6: true, router_id: "10.255.0.#{n(id)}",
                ipv6_prefixes: [{ prefix: "2001:db8:ff::#{n(id)}/128", metric: 0 }],
                srv6: { locators: [{ name: "main", prefix: "fc00:0:#{n(id)}::/48",
-                                    structure: { block: 32, node: 16, function: 16 } }] } }
+                                    structure: { block: 32, node: 16, function: 16 }, usid: usid }] } }
       if segment_routing
         conf[:prefixes] = [{ prefix: "10.255.0.#{n(id)}/32", metric: 0, sid: n(id) }]
         conf[:segment_routing] = { srgb: [{ start: 16_000, size: 8_000 }] }
@@ -86,6 +86,31 @@ class TestSpfSrv6Backups < Minitest::Test
     assert_kind_of ISIS::Spf::Backups::Backup, backup("fc00:0:3::/48")
     assert_equal :srv6, @routers["s"].decisions[1].srv6_backups.data_plane
     assert_nil @routers["s"].decisions[1].backups, "no segment_routing, no MPLS backups"
+  end
+
+  # The same with every locator uSID (step 9b): b's uA and d's End.DT6
+  # in one container by RFC 9800 6.2, fc00:0000 | 0005 F | 0003 0001,
+  # the form step 9's measurement forwarded; segments keeps the two.
+  def test_p_and_q_adjacent_compressed
+    s = build([%w[s f 1], %w[f d 1], %w[s a 1], %w[a b 1], %w[b d 5]], usid: true)
+    b = backup(loopback("d"))
+    ua = end_x("b", "d")
+    assert_match(/\Afc00:0:5:\h+::\z/, ua)
+    assert_equal ["#{ua.delete_suffix('::')}:3:1::"], b.sids
+    assert_equal [[ua, dt6("d")]], b.segments
+    row = ISIS::Daemon::Views.new(s).routes(level: 1).find { _1[:prefix] == loopback("d") }
+    assert_equal [b.sids, [[ua, dt6("d")]]], row[:backup].values_at(:sids, :segments)
+    op = s.instance_variable_get(:@host).adapters[1].operations.grep(ISIS::Forwarding::BackupOperation)
+          .find { _1.prefix == loopback("d") }
+    assert_equal b.sids, op.sids
+  end
+
+  # Without uSID nothing is compressed and no segments are given.
+  def test_not_usid_not_compressed
+    s = build([%w[s f 1], %w[f d 1], %w[s a 1], %w[a b 1], %w[b d 5]])
+    assert_nil backup(loopback("d")).segments
+    row = ISIS::Daemon::Views.new(s).routes(level: 1).find { _1[:prefix] == loopback("d") }
+    refute row[:backup].key?(:segments)
   end
 
   # 5.2, ti_lfa_pq_node: b is P and Q, so b's End.DT6 alone; f's own

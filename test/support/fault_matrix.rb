@@ -330,6 +330,7 @@ module FaultMatrix
     when :end then "End(#{x})"
     when :end_x then "End.X(#{x}-#{y})"
     when :decap then "End.DT6(#{x})"
+    when :csid then "uSID[#{sid.drop(1).map { sid_text(_1) }.join(' ')}]"
     else "SID #{x}"
     end
   end
@@ -531,6 +532,8 @@ module FaultMatrix
       in Q's End.DT6, and the kernel routes the packet by its first SID,
       so the PLR's own route to that SID must avoid the failure.
       `ti_lfa_srv6_no_decap_sid` is SRv6's own: its Q sends no End.DT6.
+      The two `ti_lfa_srv6_usid` entries run with every locator uSID, and
+      the repair compressed by RFC 9800 6.2: `uSID[...]` is one container.
       On `ti_lfa_neighbor` a backup through N with no SID agrees too, as
       5.1's repair list is empty; isisd sends N's End.DT6 there all the
       same, as on every list.

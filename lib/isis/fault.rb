@@ -362,16 +362,40 @@ module ISIS
     # SRv6's own topologies, written as TOPOLOGIES are, with srv6 the
     # repair as SRV6_TI_LFA writes it and no_decap the systems that send
     # no End.DT6 (decap: false), as FRR does. expect is SR-MPLS's repair,
-    # for the same graph. The design names three; the other two are
-    # elsewhere: Q the destination's own node is ti_lfa_p_and_q_adjacent,
-    # protected since step 5 by a local route at Q, and a repair through
-    # a uSID node waits for uSID, step 9.
+    # for the same graph. The design names three: Q the destination's own
+    # node is elsewhere, ti_lfa_p_and_q_adjacent, protected since step 5
+    # by a local route at Q.
+    #
+    # A repair through uSID nodes (step 9b) has usid: every isisd's
+    # locator uSID, its End SID a uN and its End.X SIDs uAs. The repair is
+    # compressed by RFC 9800 6.2: [:csid, *sids] is one container holding
+    # those SIDs, in order. A container carries the block, 32 bits, then
+    # 96 bits of CSIDs: a uN is 16, a uA 32 and the End.DT6 taken in after
+    # them (S12) its node and function, 32.
     SRV6_TOPOLOGIES = [
       [:ti_lfa_srv6_no_decap_sid, "B is P and Q, as in ti_lfa_pq_node, but sends no End.DT6: no repair",
        "RFC 9855 7.2", { links: [%w[S F 1], %w[F D 1], %w[S A 1], %w[A B 1], %w[B D 3]], no_decap: ["B"] },
        "S", [:link, "F"], "D",
        { case: :pq_node, first_hop: "A", p: "B", q: "B", segments: [[:node, "B"]] },
-       { unprotected: :no_decap_sid }]
+       { unprotected: :no_decap_sid }],
+      # ti_lfa_p_and_q_adjacent's repair: B's uA to D, 32 bits, then D's
+      # End.DT6, 32: one container.
+      [:ti_lfa_srv6_usid, "ti_lfa_p_and_q_adjacent over uSID: B's uA to D and D's End.DT6 in one container",
+       "RFC 9855 7.2, RFC 9800 6.2", { links: [%w[S F 1], %w[F D 1], %w[S A 1], %w[A B 1], %w[B D 5]], usid: true },
+       "S", [:link, "F"], "D",
+       { case: :p_and_q_adjacent, first_hop: "A", p: "B", q: "D", segments: [[:node, "B"], [:adj, "B", "D"]] },
+       { case: :p_and_q_adjacent, first_hop: "A", sids: [[:csid, [:end_x, "B", "D"], [:decap, "D"]]] }],
+      # ti_lfa_figure_1's repair: N2's uN, 16, R1's uA, 32, and R2's, 32,
+      # leave 16 bits, so R3's End.DT6, 32, goes on its own (S10 to S15).
+      [:ti_lfa_srv6_usid_figure_1, "ti_lfa_figure_1 over uSID: three CSIDs fill one container, End.DT6 apart",
+       "RFC 9855 7.2, RFC 9800 6.2",
+       { links: [%w[S N1 1], %w[N1 D 1], %w[S N2 1], %w[S N3 1000], %w[N1 R1 1], %w[N1 R2 1], %w[D R3 1],
+                 %w[N2 R1 1], %w[R1 R2 1000], %w[R2 R3 1000], %w[N3 R1 1000]], usid: true },
+       "S", [:node, "N1"], "D",
+       { case: :p_and_q_apart, first_hop: "N2", p: "R1", q: "R3",
+         segments: [[:node, "R1"], [:adj, "R1", "R2"], [:adj, "R2", "R3"]] },
+       { case: :p_and_q_apart, first_hop: "N2",
+         sids: [[:csid, [:end, "N2"], [:end_x, "R1", "R2"], [:end_x, "R2", "R3"]], [:decap, "R3"]] }]
     ].freeze
 
     # Flex-algo's topologies again over SRv6 (docs/design/srv6.md,
@@ -717,10 +741,11 @@ module ISIS
     # The same, as Hashes: a topology's, with no_decap, the systems that
     # send no End.DT6, and srv6, the repair over SRv6.
     def srv6_topologies
-      base = topologies.filter_map { |e| (r = SRV6_TI_LFA[e[:name]]) && e.merge(no_decap: [], srv6: r) }
+      base = topologies.filter_map { |e| (r = SRV6_TI_LFA[e[:name]]) && e.merge(no_decap: [], usid: false, srv6: r) }
       base + SRV6_TOPOLOGIES.map do |name, description, rfc, topology, plr, failure, destination, expect, srv6|
         { name: name, description: description, rfc: rfc, links: topology[:links],
-          overloaded: topology.fetch(:overloaded, []), no_decap: topology.fetch(:no_decap, []), plr: plr,
+          overloaded: topology.fetch(:overloaded, []), no_decap: topology.fetch(:no_decap, []),
+          usid: topology.fetch(:usid, false), plr: plr,
           failure: failure, destination: destination, expect: expect, srv6: srv6 }
       end
     end
@@ -735,6 +760,16 @@ module ISIS
       base + SRV6_FLEX_TOPOLOGIES.map do |name, description, rfc, topology, fads, expect, srv6|
         { name: name, description: description, rfc: rfc, links: topology[:links],
           not_taking_part: topology.fetch(:not_taking_part, []), fads: fads, expect: expect, srv6: srv6 }
+      end
+    end
+
+    # A repair's SIDs as SRV6_TI_LFA writes them, each SID named by the
+    # block: a container with +segments+ (Spf::Backups::Backup, or
+    # show.routes' backup) holding more than one is [:csid, *names].
+    def sid_symbols(sids, segments, &name)
+      sids.each_with_index.map do |sid, i|
+        held = segments&.at(i)
+        held && held.size > 1 ? [:csid, *held.map(&name)] : name.(sid)
       end
     end
 

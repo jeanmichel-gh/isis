@@ -183,6 +183,7 @@ prunes nothing, and goes in TLV 27 alone, never in TLV 236.
 | `block` | the block, `fc00:0::/32` by default; its length is the structure's `block` |
 | `structure` | `{ block, node, function, argument }`, 32, 16, 16 and 0 by default, as isisd's locator `structure` |
 | `flex_blocks` | a block per flex-algo, `{ 128: fc00:80::/32 }`, each the structure's `block` long |
+| `usid` | `true`: every locator uSID, as isisd's locator `usid` (RFC 9800): its End SID a uN and its End.X SIDs uAs, with their SID Structures; the structure must be 32, 16, 16 |
 
 ```yaml
 srv6: {}

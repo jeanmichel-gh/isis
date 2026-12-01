@@ -174,7 +174,7 @@ class Srv6TopologyLab < TopologyLab
 
       names = sid_names
       { case: b["case"]&.to_sym, first_hop: peer_of(b["interface"]),
-        sids: Array(b["sids"]).map { names.fetch(_1, [:unknown, _1]) } }
+        sids: ISIS::Fault.sid_symbols(Array(b["sids"]), b["segments"]) { names.fetch(_1, [:unknown, _1]) } }
     elsif r["unprotected"]
       { unprotected: r["unprotected"].to_sym }
     else
@@ -210,6 +210,7 @@ class Srv6TopologyLab < TopologyLab
   # keep its adjacencies through the first flood (#169, 2026-11-30).
   def srv6_config(name)
     c = super.merge("forwarding" => false)
+    c = c.merge("srv6" => c["srv6"].merge("locators" => c["srv6"]["locators"].map { _1.merge("usid" => true) })) if @entry[:usid]
     return c unless @entry[:no_decap].include?(name)
 
     c.merge("srv6" => c["srv6"].merge("decap" => false))
@@ -218,7 +219,8 @@ class Srv6TopologyLab < TopologyLab
   # FRR's locator is zebra's, given before its isisd starts.
   def frr_zebra_lines(name)
     ["segment-routing", "srv6", "locators", "locator MAIN",
-     "prefix #{locator(name)} block-len 32 node-len 16 func-bits 16", "exit", "exit", "exit", "exit"]
+     "prefix #{locator(name)} block-len 32 node-len 16 func-bits 16", *(@entry[:usid] ? ["behavior usid"] : []),
+     "exit", "exit", "exit", "exit"]
   end
 
   def frr_global_lines(_name) = ["interface lo", " ipv6 router isis LAB", "exit"]

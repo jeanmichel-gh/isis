@@ -87,6 +87,21 @@ class TestSimSrv6 < Minitest::Test
     assert_equal [P2, false], state.values_at(:locator, :locator_withdrawn)
   end
 
+  # With usid (step 9b), each simulated system sends a uN and uAs, with
+  # RFC 9800's behaviours and SID Structures, as isisd with usid does;
+  # the DUT reads them with no finding and routes to the locators.
+  def test_usid
+    @hash = topology_hash.merge("srv6" => { "usid" => true })
+    start
+    p1 = node("0000.0000.0101")
+    sids = p1[:locators].first[:end_sids].map { [_1[:behavior], _1[:sid], _1[:structure]] }
+    assert_equal [["End with NEXT-CSID", "fc00:0:101::", [32, 16, 0, 80]], ["End.DT6", "fc00:0:101:1::", [32, 16, 16, 0]]],
+                 sids
+    assert_equal [["End.X with NEXT-CSID", [32, 16, 16, 64]]], p1[:end_x_sids].map { _1.values_at(:behavior, :structure) }.uniq
+    assert_empty findings
+    assert_equal 30, route(P2)&.metric
+  end
+
   # Each SRV6 entry in p2's LSPs, on a locator of its own: the DUT makes
   # the entry's finding, and still routes to p2's own locator.
   def test_each_entry_makes_its_finding
