@@ -199,7 +199,13 @@ as FRR sends none, leaves the route `unprotected`, `no_decap_sid`. The
 kernel routes the encapsulated packet by its first SID alone, so where
 this system's own route to that SID goes through the failure, and to the
 first hop's End SID too, the route is `unprotected`,
-`first_sid_through_failure`. With `segment_routing` as well, IPv4 routes
+`first_sid_through_failure`. Where the SIDs are uSID (a locator's
+`usid: true`), the list is compressed by RFC 9800 section 6.2: each run
+of uN and uA SIDs in containers, and the End.DT6 after it taken into the
+last, so the backup's `sids` are the containers and its `segments`, for
+each, the SIDs it carries. A SID whose SID Structure section 6.1 calls
+invalid, such as FRR 10.7.1's with argument 0, stays uncompressed. With
+`segment_routing` as well, IPv4 routes
 keep their MPLS backups. For End.DT6 to deliver to this system's own
 addresses, isisd adds each global IPv6 address inside its
 `ipv6_prefixes` as a local route in the main table.
@@ -422,7 +428,7 @@ Every method:
 | `show.adjacencies` | | each neighbour per level: system ID, hostname, state, address, hold; `bfd`, `waiting`, `up` or `down`, when it has a BFD session |
 | `show.database` | `level` | each LSP: ID, hostname, sequence, checksum, lifetime, ATT, P, OL |
 | `show.topology` | `level`, required | one level's LSDB by node: neighbors, prefixes, interface addresses, flags, reachable, link attributes for flex-algo; a node's SRv6 `locators` and `end_sids`, and a neighbour's `end_x_sids`, as sent, when it has them |
-| `show.routes` | `level` | each route: prefix, metric, external, up/down, next hops; `locator: true` and its `algorithm` for a route to an SRv6 locator; with SR its `sid` and each next hop's `label`; with TI-LFA its `backup` (next hop, interface, `labels` top first, or over SRv6 `sids` in order and `mode` `encap.red`, `case`, `protects` node or link, `fallback` when a node interface fell back to the link, `path` the repair's routers by hostname to Q, `p` and `q`), `{ ecmp: true }`, or `unprotected` and why |
+| `show.routes` | `level` | each route: prefix, metric, external, up/down, next hops; `locator: true` and its `algorithm` for a route to an SRv6 locator; with SR its `sid` and each next hop's `label`; with TI-LFA its `backup` (next hop, interface, `labels` top first, or over SRv6 `sids` in order and `mode` `encap.red`, and `segments`, the SIDs each compressed one carries, `case`, `protects` node or link, `fallback` when a node interface fell back to the link, `path` the repair's routers by hostname to Q, `p` and `q`), `{ ecmp: true }`, or `unprotected` and why |
 | `show.labels` | `level` | the SR label table: in-label, kind, prefix or neighbour, op (swap, php, pop), next hops with their out-label (3 is a pop), and the `algorithm`, 0 or a flex-algo's; with TI-LFA an algorithm 0 prefix's `backup` as on its route |
 | `show.flex_algo` | | `enabled`, the `configured` algorithms; per level the algorithms this system takes part in, and for each configured one the winning FAD with its origin, whether isis4r can run it, `participating`, the `reason` when not, every FAD offered (`candidates`, the winner first), the `routes` of each algorithm it takes part in (prefix, metric, next hops, and `locator: true` for an SRv6 locator of the algorithm), and the `findings` on the FADs read |
 | `show.ti_lfa` | | `enabled`, the interfaces with `ti_lfa`; per level each protected interface with its neighbour, the mode, how many routes are protected, by ECMP, by the link as a fallback, and unprotected by reason, the `algorithm`, 0 or a flex-algo's, the `data_plane`, `mpls` or `srv6`, and the last computations' trees and milliseconds, all algorithms together (`docs/ti-lfa.md`) |

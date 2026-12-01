@@ -42,6 +42,8 @@ module ISIS
     #     block: fc00:0::/32        simulated system with an IPv4 loopback
     #     structure: { block: 32, node: 16, function: 16, argument: 0 }
     #     flex_blocks: { 128: fc00:80::/32 }   a block per flex-algo
+    #     usid: true                every locator uSID (RFC 9800), as
+    #                               isisd's usid, structure 32, 16, 16
     #
     # Flex-algo (docs/design/flex-algo.md, step 7), with isisd's keys: a
     # router's flex_algo list and algorithm_sids, the indexes of its
@@ -119,7 +121,7 @@ module ISIS
       ROUTER_KEYS = %w[name system_id hostname level areas attached overload loopback prefixes externals
                        lsp_buffer_size sid srgb flex_algo algorithm_sids locator flex_locators].freeze
       SR_KEYS = %w[srgb srlb].freeze
-      SRV6_KEYS = %w[block structure flex_blocks].freeze
+      SRV6_KEYS = %w[block structure flex_blocks usid].freeze
       SRV6_BLOCK = "fc00:0::/32"
       SRV6_STRUCTURE = { block: 32, node: 16, function: 16, argument: 0 }.freeze
       PREFIX_KEYS = %w[prefix count metric].freeze
@@ -359,6 +361,9 @@ module ISIS
         return error("srv6.structure", "is a map of block, node, function, argument") unless h["structure"].nil? || h["structure"].is_a?(Hash)
 
         structure = SRV6_STRUCTURE.merge(symbolize(h["structure"] || {}))
+        return error("srv6.usid", "is true or false") unless [nil, true, false].include?(h["usid"])
+
+        usid = h["usid"] == true
 
         block = h.fetch("block", SRV6_BLOCK).to_s
         a = IPAddr.new(block)
@@ -366,7 +371,7 @@ module ISIS
         return error("srv6.block", "#{block} is /#{a.prefix}, the structure's block #{structure[:block]}") \
           unless a.prefix == structure[:block]
 
-        Srv6::Local.locator({ name: "main", prefix: "#{a}/#{a.prefix + structure[:node]}", structure: structure }, 0)
+        Srv6::Local.locator({ name: "main", prefix: "#{a}/#{a.prefix + structure[:node]}", structure: structure, usid: usid }, 0)
         flex = {}
         return error("srv6.flex_blocks", "is a map of algorithm to block") unless h["flex_blocks"].nil? || h["flex_blocks"].is_a?(Hash)
 
@@ -382,6 +387,7 @@ module ISIS
         end
         @srv6 = { block: "#{a}/#{a.prefix}", structure: structure }
         @srv6[:flex_blocks] = flex unless flex.empty?
+        @srv6[:usid] = true if usid
       rescue IPAddr::Error
         error("srv6.block", "#{block} is not an IPv6 prefix")
       rescue ArgumentError => e
@@ -441,9 +447,10 @@ module ISIS
       # A system's locators as Srv6::Local takes them: the main one, then
       # one per algorithm of its flex_algo that has one.
       def locator_list(sys)
-        [{ name: "main", prefix: sys.locator, structure: @srv6[:structure] }] +
+        usid = @srv6[:usid] ? { usid: true } : {}
+        [{ name: "main", prefix: sys.locator, structure: @srv6[:structure], **usid }] +
           (sys.flex_locators || {}).map do |k, prefix|
-            { name: "flex#{k}", prefix: prefix, algorithm: k, structure: @srv6[:structure] }
+            { name: "flex#{k}", prefix: prefix, algorithm: k, structure: @srv6[:structure], **usid }
           end
       end
 

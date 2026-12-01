@@ -56,6 +56,7 @@ class TestFaultSrv6Topology < Minitest::Test
       macs = list.to_h { |c, _| [c[:name], format("00:00:00:%02x:00:%02x", n, @macs += 1)] }
       srv6 = { locators: [{ name: "main", prefix: format("fc00:0:%x::/48", n), structure: { block: 32, node: 16, function: 16 } }] }
       srv6[:decap] = false if entry[:no_decap].include?(id)
+      srv6[:locators].first[:usid] = true if entry[:usid]
       conf = { system_id: format("0000.0000.%04x", n), hostname: id, minimum_lsp_interval: 1,
                interfaces: list.map(&:first), forwarding: true, ipv6: true, router_id: "10.255.0.#{n}",
                overload: entry[:overloaded].include?(id),
@@ -94,7 +95,7 @@ class TestFaultSrv6Topology < Minitest::Test
     when ISIS::Spf::Backups::Backup
       names = sid_names
       { case: b.repair.case, first_hop: b.adjacency.circuit.delete_prefix("to"),
-        sids: b.sids.map { names.fetch(_1, [:unknown, _1]) } }
+        sids: ISIS::Fault.sid_symbols(b.sids, b.segments) { names.fetch(_1, [:unknown, _1]) } }
     when ISIS::Spf::Backups::Unprotected then { unprotected: b.reason }
     when ISIS::Spf::Backups::Ecmp then { ecmp: true }
     else { none: b }

@@ -300,7 +300,12 @@ first SID alone, so the PLR's own route to that SID must avoid the
 failure, or the first hop's End SID goes first, or there is no repair.
 `ti_lfa_one_way` stays out, as on real routers.
 `ISIS::Fault::SRV6_TOPOLOGIES` adds SRv6's own, written as
-`TOPOLOGIES` are, with `no_decap`, the systems that send no End.DT6.
+`TOPOLOGIES` are, with `no_decap`, the systems that send no End.DT6,
+and `usid`, every isisd's locator uSID (RFC 9800), its End SID a uN and
+its End.X SIDs uAs. Their repair is compressed by RFC 9800 6.2, and
+`uSID[...]` is one container holding those SIDs: the block, 32 bits,
+then 96 bits of CSIDs, a uN 16, a uA 32, and the End.DT6 taken in after
+them its node and function, 32.
 
 | Entry | Failure | Expects |
 | --- | --- | --- |
@@ -314,10 +319,12 @@ failure, or the first hop's End SID goes first, or there is no repair.
 | `ti_lfa_overload` | link F at S, to D | unprotected, `no_path` |
 | `ti_lfa_too_deep` | node F at S, to D | `p_and_q_apart` via A0: End.X(A0-A1), ..., End.X(A29-A30), End.DT6(A30), 31 SIDs |
 | `ti_lfa_srv6_no_decap_sid` | link F at S, to D | unprotected, `no_decap_sid` |
+| `ti_lfa_srv6_usid` | link F at S, to D | `p_and_q_adjacent` via A: uSID[End.X(B-D) End.DT6(D)] |
+| `ti_lfa_srv6_usid_figure_1` | node N1 at S, to D | `p_and_q_apart` via N2: uSID[End(N2) End.X(R1-R2) End.X(R2-R3)], End.DT6(R3) |
 
 ```ruby
 ISIS::Fault.srv6_topology_names          # the entries
-ISIS::Fault.srv6_topologies              # each with srv6, its SIDs, and no_decap
+ISIS::Fault.srv6_topologies              # each with srv6, its SIDs, no_decap and usid
 ```
 
 `test/unit/fault_srv6_topology_test.rb` runs each on ordinary Routers
@@ -326,9 +333,8 @@ network namespaces, the PLR isisd or FRR, for the fault matrix
 ("SRv6 topologies"). FRR 10.5.1 shows no SRv6 backup on any of them;
 on `ti_lfa_neighbor` it backs up through N with no SID, a plain next
 hop, as 5.1's empty list allows.
-The design names two more of SRv6's own, which are elsewhere: Q the
-destination's own node is `ti_lfa_p_and_q_adjacent`, and a repair
-through a uSID node waits for uSID, the design's step 9.
+The design names one more of SRv6's own, which is elsewhere: Q the
+destination's own node is `ti_lfa_p_and_q_adjacent`.
 
 ### Flex-algo's topologies
 

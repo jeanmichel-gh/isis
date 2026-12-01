@@ -893,6 +893,24 @@ the structure":
   structure, FRR's with argument 0, goes uncompressed. Then the fault
   catalog's third SRv6 topology, a repair through a uSID node, against
   FRR.
+- **Step 9b, built 2026-12-01.** `Spf::NextCsid` is 6.2's S01 to S16
+  (read 2026-12-01): a run of NEXT-CSID SIDs, each valid by 6.1 with
+  argument 0, in containers, each following SID's node and function at
+  the top of what is left while its block is the container's and its
+  LNFL fits, and the SID after the run taken in whole when its node,
+  function and argument fit (S10 to S15); anything else as it is.
+  `Spf::Srv6Backups` compresses each repair after its three rules, so
+  the first SID's route is checked on the uncompressed list, which
+  routes by the same locator, and the depth is the containers'. A
+  backup keeps, for show.routes and show.ti_lfa, `segments`, the SIDs
+  each container carries, when one carries more than one. The kernel
+  takes such a backup: `kernel_usid_test.rb` has S's container, B's uA
+  and D's End.DT6, `fc00:0:5:3:3:1::`, take over on carrier loss with
+  S's isisd stopped, 1000 of 1000 pings at 5 ms reaching D on its
+  first run. The simulator's `srv6` takes `usid: true`. The catalog
+  has two uSID topologies, `ti_lfa_srv6_usid`, one container, and
+  `ti_lfa_srv6_usid_figure_1`, three CSIDs filling 80 of 96 bits so the
+  End.DT6 goes apart: both on simulated wires and in the fault matrix.
 
 ## The design
 
@@ -1473,7 +1491,8 @@ One pull request each, in order. Each is small.
 9. **uSID**, RFC 9800's NEXT-CSID: uN and uA instantiated with
     `flavors next-csid`, and compressed repair lists (9800 6.2). Measured
     first ("Step 9, measured"), then in two: 9a, the SIDs, built
-    2026-12-01; 9b, the compressed repair lists and the uSID topology.
+    2026-12-01; 9b, the compressed repair lists and the uSID topologies,
+    built 2026-12-01.
 
 Then routescope's `docs/design/srv6-views.md`, then its pull requests,
 and the labs in CI there. Then the BGP half.

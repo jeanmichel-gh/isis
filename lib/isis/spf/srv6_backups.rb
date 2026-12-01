@@ -48,6 +48,7 @@ module ISIS
         super(labels: nil, **rest)
         @srv6 = srv6
         @decap = {}
+        @segments = {}
       end
 
       def data_plane = :srv6
@@ -67,6 +68,7 @@ module ISIS
 
           node.locators.select { _1.algorithm == @algorithm }.each do |loc|
             loc.end_sids.each do |s|
+              segment(s)
               case ISIS::Srv6.behavior(s.behavior)&.base
               when "End" then node_sids[id] ||= s.sid
               when "End.DT6" then @decap[id] ||= s.sid
@@ -76,6 +78,7 @@ module ISIS
           node.end_x_sids.each do |s|
             next unless s.algorithm.to_i == @algorithm && ISIS::Srv6.behavior(s.behavior)&.base == "End.X"
 
+            segment(s)
             adj_sids[[id, node_id(s.neighbor)]] ||= s.sid
           end
         end
@@ -83,6 +86,11 @@ module ISIS
       end
 
       def max_depth = ISIS::Srv6::Local::MSDS.fetch(44)
+
+      # A SID as NextCsid reads it: its behaviour and SID Structure.
+      def segment(s)
+        @segments[s.sid] ||= NextCsid::Segment.new(sid: s.sid, behavior: s.behavior, structure: s.structure)
+      end
 
       # "0000.0000.0002.00" as a 7 octet node ID.
       def node_id(text)
@@ -111,9 +119,15 @@ module ISIS
 
           sids.unshift(hop)
         end
-        return Unprotected.new(:too_deep, repair.failure) if sids.size > max_depth
+        # Compressed by RFC 9800 6.2 where the SIDs are NEXT-CSID (step
+        # 9b): the list the packet carries is the containers, and the SIDs
+        # each holds are kept, for show.ti_lfa, when any holds more than
+        # one.
+        containers = NextCsid.compress(sids.map { @segments[_1] || NextCsid::Segment.new(sid: _1) })
+        return Unprotected.new(:too_deep, repair.failure) if containers.size > max_depth
 
-        Backup.new(adj, nil, repair, nil, sids)
+        packed = containers.any? { _1.segments.size > 1 }
+        Backup.new(adj, nil, repair, nil, containers.map(&:sid), packed ? containers.map(&:segments) : nil)
       end
 
       # Whether this system's route to +sid+, the longest match among its

@@ -13,8 +13,13 @@ require_relative "../support/topology_lab"
 # seg6 route of S's own at metric 1, under isisd's: once compressed in
 # one container, B's uA then D's End.DT6 (RFC 9800 4.1 and 6.2's S12),
 # once as two SIDs. Both pass in the kernel only because the uA shifts
-# by its node and function, 32 bits (step 9, measured). The lists are
-# written here; isisd compresses none yet (9b).
+# by its node and function, 32 bits (step 9, measured). Those lists are
+# written here.
+#
+# And S's own backup to D (step 9b): S protects its link to F, and its
+# repair, B's uA then D's End.DT6, is compressed by RFC 9800 6.2 into one
+# container, which the kernel takes when the link loses carrier with S's
+# isisd stopped, as kernel_srv6_test.rb measures the uncompressed one.
 #
 # Root, iproute2, FRR's paths as FrrLab checks them (the lab shares its
 # harness). Runs only with ISIS_FRR=1.
@@ -33,7 +38,7 @@ class TestKernelUsid < Minitest::Test
     ok, why = FrrLab.available?
     flunk "FRR interop asked for and cannot run: #{why}" if !ok && ENV["ISIS_FRR"] == "1"
     skip why unless ok
-    @lab = Lab.new("ku#{Process.pid % 1000}", TOPOLOGY, srv6: true).start
+    @lab = Lab.new("ku#{Process.pid % 1000}", TOPOLOGY, srv6: true, sender: true).start
   end
 
   def teardown
@@ -91,5 +96,54 @@ class TestKernelUsid < Minitest::Test
     assert_equal 3, got, "one container: B's uA, D's End.DT6"
     @lab.wait_for(30) { (got = pings([ua["sid"], dt6])) == 3 }
     assert_equal 3, got, "two SIDs: B's uA, D's End.DT6"
+  end
+
+  INTERVAL = 0.005
+  COUNT = 1_000
+
+  def backup = @lab.isisd("S", "show.routes").find { _1["prefix"] == "#{d}/128" }&.fetch("backup", nil)
+
+  # Icmp6InEchos in D's namespace, absolute.
+  def echos_at_d = `ip netns exec #{@lab.ns('D')} nstat -az Icmp6InEchos`[/Icmp6InEchos\s+(\d+)/, 1].to_i
+
+  # +count+ pings from H to D, +INTERVAL+ apart; how many D counted.
+  def pings_at_d(count)
+    before = echos_at_d
+    system("ip", "netns", "exec", @lab.sender_ns, "ping", "-6", "-q", "-i", INTERVAL.to_s, "-c", count.to_s, d,
+           %i[out err] => File::NULL)
+    echos_at_d - before
+  end
+
+  def test_the_kernel_takes_the_compressed_backup
+    ok = @lab.wait_for(120) do
+      next false unless settled? && backup&.key?("sids")
+
+      @why = "H's pings do not all reach D"
+      pings_at_d(100) == 100
+    end
+    assert ok, "S's backup to D, and the lab whole: #{@why}"
+    ua = sids("B").find { _1["kind"] == "end_x" && _1["neighbor"] == "D" }["sid"]
+    container = "#{ua.delete_suffix('::')}:3:1::"
+    assert_equal [[container], [[ua, "fc00:0:3:1::"]], "toA"], backup.values_at("sids", "segments", "interface")
+    assert_match(/^#{d}\s+encap seg6 mode encap.red segs 1 \[ #{container} \] dev toA proto isis metric 121/,
+                 kernel("S", "-6 route show #{d}"))
+
+    @lab.freeze("S")
+    before = echos_at_d
+    pinger = Process.spawn("ip", "netns", "exec", @lab.sender_ns, "ping", "-6", "-q", "-i", INTERVAL.to_s,
+                           "-c", COUNT.to_s, d, %i[out err] => File::NULL)
+    sleep 1
+    @lab.far_end_down("S", "F")
+    Process.wait(pinger)
+    got = echos_at_d - before
+    lost = COUNT - got
+    via = kernel("S", "-6 route get #{d}")
+    @lab.thaw("S")
+    puts "\nuSID backup: #{got} of #{COUNT} echo requests reached D, #{lost} lost; then #{via.lines.first.strip}"
+
+    assert_match(/encap seg6 mode encap.red segs 1 \[ #{container} \] dev toA/, via, "the kernel took the backup")
+    # The bound kernel_srv6_test.rb holds the uncompressed backup to.
+    assert_operator lost, :<, 200, "the kernel switched within a second"
+    assert_operator got, :>, COUNT / 2, "traffic flowed on the backup"
   end
 end

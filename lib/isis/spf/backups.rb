@@ -40,8 +40,9 @@ module ISIS
       # and the repair it encodes. +fallback+ is true for a link backup
       # taken because node protection found none. An SRv6 backup
       # (Srv6Backups) has +sids+, in the order the packet visits them, and
-      # no labels.
-      Backup = Struct.new(:adjacency, :labels, :repair, :fallback, :sids) do
+      # no labels; where RFC 9800's compression put several SIDs in one,
+      # +segments+, for each of +sids+, the SIDs it carries.
+      Backup = Struct.new(:adjacency, :labels, :repair, :fallback, :sids, :segments) do
         def protected? = true
 
         # :node or :link, what it protects against.

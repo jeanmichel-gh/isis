@@ -53,7 +53,11 @@ class TestProtocolTestingDoc < Minitest::Test
 
   # TI-LFA's topologies over SRv6: each with its failure and the SIDs it
   # expects, written as the table writes them.
-  def self.sid_text(sid) = { end: "End(%s)", end_x: "End.X(%s-%s)", decap: "End.DT6(%s)" }.fetch(sid[0]) % sid[1..]
+  def self.sid_text(sid)
+    return "uSID[#{sid.drop(1).map { sid_text(_1) }.join(' ')}]" if sid[0] == :csid
+
+    { end: "End(%s)", end_x: "End.X(%s-%s)", decap: "End.DT6(%s)" }.fetch(sid[0]) % sid[1..]
+  end
 
   def self.srv6_repair_text(x)
     return "unprotected, `#{x[:unprotected]}`" if x[:unprotected]

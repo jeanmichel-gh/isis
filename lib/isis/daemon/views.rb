@@ -539,6 +539,7 @@ module ISIS
           rep = backup.repair
           name = ->(node) { node_name(node, names) }
           push = backup.sids ? { sids: backup.sids, mode: Spf::Srv6Backups.mode } : { labels: backup.labels }
+          push[:segments] = backup.segments if backup.segments
           b = { address: a.next_hop(family), interface: interface_of(a.circuit), **push,
                 case: rep.case.to_s, protects: backup.protects.to_s,
                 path: rep.path.map(&name), p: name.(rep.p), q: name.(rep.q) }
