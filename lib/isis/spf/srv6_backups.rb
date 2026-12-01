@@ -33,6 +33,14 @@ module ISIS
     # The list is as deep as Srv6::Local::MSDS's H.Encaps, 127, the
     # kernel's. Only IPv6 routes are given here; IPv4 routes keep their
     # MPLS backup (Backups) when segment_routing is set.
+    #
+    # With +algorithm+ K and +definition+, its winning FAD, the backups of
+    # K's locator routes, on K's graph as Backups has it, with the SIDs of
+    # K's locators and K's End.X SIDs only: RFC 9350 section 14.2, "LFA
+    # paths MUST only use SRv6 SIDs advertised specifically for the given
+    # Flex-Algorithm" (docs/design/srv6.md, "Flex-algo locators"). The
+    # routes given are K's, so the first SID's route, which must avoid
+    # the failure, is K's locator route too.
     class Srv6Backups < Backups
       # +srv6+ is the run's Spf::Srv6; the rest as Backups takes it, with
       # no labels.
@@ -57,7 +65,7 @@ module ISIS
         @srv6.nodes.each do |id, node|
           next if node.ignored
 
-          node.locators.select { _1.algorithm.zero? }.each do |loc|
+          node.locators.select { _1.algorithm == @algorithm }.each do |loc|
             loc.end_sids.each do |s|
               case ISIS::Srv6.behavior(s.behavior)&.base
               when "End" then node_sids[id] ||= s.sid
@@ -66,7 +74,7 @@ module ISIS
             end
           end
           node.end_x_sids.each do |s|
-            next unless s.algorithm.to_i.zero? && ISIS::Srv6.behavior(s.behavior)&.base == "End.X"
+            next unless s.algorithm.to_i == @algorithm && ISIS::Srv6.behavior(s.behavior)&.base == "End.X"
 
             adj_sids[[id, node_id(s.neighbor)]] ||= s.sid
           end

@@ -91,7 +91,8 @@ module ISIS
           labels = @router.decisions[l].labels
           backups = @router.decisions[l].backups
           srv6_backups = @router.decisions[l].srv6_backups
-          names = backups || srv6_backups ? hostnames : {}
+          flex_srv6 = @router.decisions[l].flex_srv6_backups
+          names = backups || srv6_backups || flex_srv6.any? ? hostnames : {}
           @router.decisions[l].routes.values.map do |r|
             row = { level: l, prefix: r.prefix.to_s, metric: r.metric, external: r.external ? true : false,
                     up_down: r.up_down ? true : false,
@@ -102,9 +103,14 @@ module ISIS
                     end }
             row[:sid] = r.sid.index if r.sid&.index
             # A route to an SRv6 locator (RFC 9352 section 5), and its
-            # algorithm, 0 here.
+            # algorithm: 0, or a flex-algo's, whose tree it comes from (RFC
+            # 9350 section 14.2), and whose backup is that algorithm's.
             row.merge!(locator: true, algorithm: r.locator.algorithm) if r.locator
-            backup = backups&.routes&.[](r.prefix) || srv6_backups&.routes&.[](r.prefix)
+            backup = if r.locator && !r.locator.algorithm.zero?
+                       flex_srv6[r.locator.algorithm]&.routes&.[](r.prefix)
+                     else
+                       backups&.routes&.[](r.prefix) || srv6_backups&.routes&.[](r.prefix)
+                     end
             row.merge!(backup_fields(backup, r.family, names)) if backup
             row
           end
@@ -150,7 +156,7 @@ module ISIS
         { enabled: true, interfaces: names,
           levels: @router.levels.to_h do |l|
             d = @router.decisions[l]
-            all = [d.backups, d.srv6_backups, *d.flex_backups.values].compact
+            all = [d.backups, d.srv6_backups, *d.flex_backups.values, *d.flex_srv6_backups.values].compact
             [l, { trees: all.sum(&:trees), milliseconds: (all.sum(&:seconds) * 1000).round(1),
                   protecting: all.flat_map do |b|
                     b.summaries.map do |s|
@@ -191,12 +197,15 @@ module ISIS
           end }
       end
 
-      # One route of a flex-algo: its prefix, metric and next hops.
+      # One route of a flex-algo: its prefix, metric and next hops, and
+      # locator: true for an SRv6 locator of the algorithm, the one kind
+      # installed as an IP route.
       def flex_route(route)
-        { prefix: route.prefix, metric: route.metric,
-          next_hops: route.adjacencies.map do |a|
-            { address: a.next_hop(route.family), interface: interface_of(a.circuit) }
-          end }
+        h = { prefix: route.prefix, metric: route.metric,
+              next_hops: route.adjacencies.map do |a|
+                { address: a.next_hop(route.family), interface: interface_of(a.circuit) }
+              end }
+        route.locator ? h.merge(locator: true) : h
       end
 
       # This system's segment routing and what it learned: its blocks and
@@ -248,7 +257,7 @@ module ISIS
         own = @router.levels.flat_map { @router.decisions[_1].srv6_table&.own || [] }
         fwd = @router.srv6_forwarding
         own = own.uniq { [_1.sid, _1.adjacency&.circuit] }.map do |s|
-          row = { sid: s.sid, behavior: s.behavior, kind: s.kind.to_s, locator: s.locator }
+          row = { sid: s.sid, behavior: s.behavior, kind: s.kind.to_s, locator: s.locator, algorithm: s.algorithm || 0 }
           if s.adjacency
             id = SystemId.from_bytes(s.adjacency.neighbor).to_s
             row.merge!(interface: interface_of(s.adjacency.circuit), neighbor: names.fetch(id, id))

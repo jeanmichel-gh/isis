@@ -73,15 +73,17 @@ module ISIS
       DECAP_FUNCTION = 1
       FIRST_END_X = 2
 
-      attr_reader :locators, :interface, :decap, :receive_policy, :router_id, :first_end_x
+      attr_reader :locators, :interface, :decap, :receive_policy, :router_id, :first_end_x, :algorithms
 
       # +locators+ is a list of Locator. +no_end_x+ lists circuit names
       # whose adjacencies get no End.X SID. +first_end_x+ is the first
       # function an End.X SID takes; the simulator's end_x_change moves it.
+      # +algorithms+ are flex_algo's, those a locator may name besides 0.
       def initialize(locators:, router_id:, interface: INTERFACE, decap: true, receive_policy: :rfc, no_end_x: [],
-                     first_end_x: FIRST_END_X)
+                     first_end_x: FIRST_END_X, algorithms: [])
         raise ArgumentError, "srv6 needs a locator" if locators.empty?
 
+        @algorithms = algorithms
         @locators = locators
         @router_id = router_id
         @interface = interface.to_s
@@ -108,13 +110,14 @@ module ISIS
       # locator that is not IPv6, whose length is not its block and node,
       # whose structure passes 128 bits (RFC 8986 section 3.1), that
       # overlaps another, or that is one of +ipv6_prefixes+, since the
-      # locator goes in TLV 236 already. Algorithm 0 only: a flex-algo
-      # locator is the design's step 8.
+      # locator goes in TLV 236 already; and an algorithm other than 0 or
+      # one of +algorithms+, flex_algo's (docs/design/srv6.md, "Flex-algo
+      # locators"). Algorithm 1, strict SPF, is not run here.
       #
       # +router_id+ is TLV 242's, as SegmentRouting reads it: the
       # configuration's, else the first IPv4 /32 among +prefixes+. TLV 242's
       # Router ID stays IPv4 (docs/design/srv6.md, "Wire format").
-      def self.from_config(srv6, ipv6:, router_id:, prefixes:, ipv6_prefixes: [], no_end_x: [])
+      def self.from_config(srv6, ipv6:, router_id:, prefixes:, ipv6_prefixes: [], no_end_x: [], algorithms: [])
         return nil if srv6.nil?
 
         srv6 = {} if srv6 == true
@@ -126,7 +129,7 @@ module ISIS
         router_id ||= prefixes.map { |p| p[:prefix].to_s }.find { |p| p.end_with?("/32") && !p.include?(":") }&.split("/")&.first
         raise ArgumentError, "srv6 needs a router_id for TLV 242, or an IPv4 /32 among the prefixes" unless router_id
 
-        list = Array(srv6[:locators]).each_with_index.map { |l, i| locator(l, i) }
+        list = Array(srv6[:locators]).each_with_index.map { |l, i| locator(l, i, algorithms: algorithms) }
         raise ArgumentError, "srv6 needs at least one locator" if list.empty?
 
         check(list, ipv6_prefixes)
@@ -134,7 +137,7 @@ module ISIS
         raise ArgumentError, "srv6: decap is true or false, not #{decap.inspect}" unless [true, false].include?(decap)
 
         new(locators: list, router_id: router_id, interface: srv6.fetch(:interface, INTERFACE), decap: decap,
-            receive_policy: srv6[:receive_policy] || :rfc, no_end_x: no_end_x)
+            receive_policy: srv6[:receive_policy] || :rfc, no_end_x: no_end_x, algorithms: algorithms)
       end
 
       # Refuses a list of locators two of which overlap or share a name, or
@@ -155,10 +158,10 @@ module ISIS
       # A locator advertised while running (policy.srv6), +hash+ as the
       # file writes one and checked as the file's are, against the others
       # and +ipv6_prefixes+. Its End and End.DT6 SIDs come with it; it
-      # gives End.X SIDs only when it is the first of algorithm 0. Answers
-      # the Locator.
+      # gives End.X SIDs only when it is the first of its algorithm.
+      # Answers the Locator.
       def advertise(hash, ipv6_prefixes: [])
-        l = self.class.locator(hash, @locators.size)
+        l = self.class.locator(hash, @locators.size, algorithms: @algorithms)
         self.class.check(@locators + [l], ipv6_prefixes)
         @locators += [l]
         l
@@ -191,7 +194,7 @@ module ISIS
         text.to_s
       end
 
-      def self.locator(l, index)
+      def self.locator(l, index, algorithms: [])
         raise ArgumentError, "srv6: a locator is a map of #{LOCATOR_KEYS.join(', ')}" unless l.is_a?(Hash)
 
         name = (l[:name] || "locator#{index}").to_s
@@ -207,8 +210,10 @@ module ISIS
         raise ArgumentError, "#{where}: #{text} has bits set past /#{a.prefix}" unless IPAddr.new(text.split("/").first).to_i == a.to_i
 
         algorithm = l.fetch(:algorithm, 0)
-        unless algorithm.zero?
-          raise ArgumentError, "#{where}: algorithm 0 only; a flex-algo locator is docs/design/srv6.md's step 8"
+        unless algorithm.is_a?(Integer) && (algorithm.zero? || algorithms.include?(algorithm))
+          raise ArgumentError, "#{where}: algorithm is 0 or one of flex_algo's" \
+                               "#{algorithms.empty? ? ', and flex_algo has none' : " (#{algorithms.join(', ')})"}, " \
+                               "not #{algorithm.inspect}"
         end
 
         s = l.fetch(:structure) { raise ArgumentError, "#{where}: a structure is needed, { block:, node:, function:, argument: }" }
@@ -252,17 +257,32 @@ module ISIS
         [SubTlv::Srv6Capabilities.new, SubTlv::NodeMsd.new(MSDS.map { |t, v| { type: t, value: v } })]
       end
 
-      # The locator that End.X SIDs of algorithm 0 come from: the first of
-      # algorithm 0.
-      def adjacency_locator = @locators.find { _1.algorithm.zero? }
+      # The locator that End.X SIDs of +algorithm+ come from: the first of
+      # that algorithm.
+      def adjacency_locator(algorithm = 0) = @locators.find { _1.algorithm == algorithm }
+
+      # Whether a locator is of a flex-algo.
+      def flex? = @locators.any? { !_1.algorithm.zero? }
+
+      # The locators advertised while this system takes part in
+      # +algorithms+: those of algorithm 0, and of a flex-algo only while
+      # it takes part (docs/design/srv6.md, "Flex-algo locators"). RFC 9350
+      # section 14.2: "a node is provisioned with a (topology, algorithm)
+      # specific locator for each of the topology/algorithm pairs supported
+      # by that node".
+      def advertised(algorithms = [])
+        @locators.select { _1.algorithm.zero? || algorithms.include?(_1.algorithm) }
+      end
 
       # TLV 27's entries for this system's own locators (RFC 9352 section
-      # 7.1): metric 0, as FRR 10.7.1 sends its own; D clear; the locator's
-      # algorithm; then the Prefix Attribute Flags, which 7.1 says "SHOULD
-      # be included", none set; then the End SID and, with decap, the
-      # End.DT6 SID, each with its SID Structure.
-      def locator_entries
-        @locators.map do |l|
+      # 7.1), those #advertised for +algorithms+: metric 0, as FRR 10.7.1
+      # sends its own; D clear; the locator's algorithm; then the Prefix
+      # Attribute Flags, which 7.1 says "SHOULD be included", none set;
+      # then the End SID and, with decap, the End.DT6 SID, each with its
+      # SID Structure. A flex-algo locator goes in TLV 27 alone, never in
+      # TLV 236 (#locator_prefixes).
+      def locator_entries(algorithms = [])
+        advertised(algorithms).map do |l|
           subs = [{ prefix_attribute_flags: {} }, end_sid(l, "End", END_FUNCTION)]
           subs << end_sid(l, "End.DT6", DECAP_FUNCTION) if @decap
           Tlv::Srv6Locator::Entry.new(locator: l.prefix, metric: 0, algorithm: l.algorithm, subtlvs: subs)
@@ -280,40 +300,51 @@ module ISIS
         end
       end
 
-      # The End.X SID sub-TLV for a point to point adjacency, +key+ naming
-      # it: behaviour End.X, algorithm 0, weight 0, B and P clear (RFC 9352
-      # section 8.1).
-      def end_x_sids(circuit, key)
+      # The End.X SID sub-TLVs for a point to point adjacency, +key+ naming
+      # it: behaviour End.X, weight 0, B and P clear (RFC 9352 section 8.1).
+      # One of algorithm 0, and one for each of +algorithms+, the
+      # flex-algos this system takes part in whose pruning keeps the link,
+      # from that algorithm's locator, with the algorithm in the SID
+      # (section 8: "the algorithm is specified in the individual SID";
+      # RFC 9350 section 14.2: "one END.X SID for every link that has not
+      # been pruned from such Flex-Algorithm computation").
+      def end_x_sids(circuit, key, algorithms: [])
         return [] if @no_end_x.include?(circuit.to_s)
 
-        l = adjacency_locator or return []
-        [{ end_x_sid: { behavior: "End.X", algorithm: l.algorithm, sid: l.sid(function(l, [circuit.to_s, key])),
-                        subtlvs: [l.structure] } }]
+        ([0] + algorithms).filter_map do |a|
+          l = adjacency_locator(a) or next
+          { end_x_sid: { behavior: "End.X", algorithm: l.algorithm, sid: l.sid(function(l, [circuit.to_s, key])),
+                         subtlvs: [l.structure] } }
+        end
       end
 
       # The LAN End.X SID sub-TLVs for a LAN circuit's neighbours, System
-      # IDs as octets: one per neighbour, in the TLV 22 entry to the DIS
-      # (section 8.2).
-      def lan_end_x_sids(circuit, neighbors)
+      # IDs as octets: one per neighbour and algorithm, as #end_x_sids, in
+      # the TLV 22 entry to the DIS (section 8.2).
+      def lan_end_x_sids(circuit, neighbors, algorithms: [])
         return [] if @no_end_x.include?(circuit.to_s)
 
-        l = adjacency_locator or return []
-        neighbors.map do |n|
-          { lan_end_x_sid: { neighbor: SystemId.from_bytes(n).to_s, behavior: "End.X", algorithm: l.algorithm,
-                             sid: l.sid(function(l, [circuit.to_s, n.b])), subtlvs: [l.structure] } }
+        ([0] + algorithms).flat_map do |a|
+          l = adjacency_locator(a) or next []
+          neighbors.map do |n|
+            { lan_end_x_sid: { neighbor: SystemId.from_bytes(n).to_s, behavior: "End.X", algorithm: l.algorithm,
+                               sid: l.sid(function(l, [circuit.to_s, n.b])), subtlvs: [l.structure] } }
+          end
         end
       end
 
-      # The SIDs given out, as { sid:, behavior:, locator:, adjacency: }:
-      # each locator's End and End.DT6, then each End.X.
+      # The SIDs given out, as { sid:, behavior:, locator:, algorithm:,
+      # adjacency: }: each locator's End and End.DT6, then each End.X.
       def sids
         node = @locators.flat_map do |l|
-          list = [{ sid: l.sid(END_FUNCTION), behavior: "End", locator: l.name }]
-          list << { sid: l.sid(DECAP_FUNCTION), behavior: "End.DT6", locator: l.name } if @decap
+          list = [{ sid: l.sid(END_FUNCTION), behavior: "End", locator: l.name, algorithm: l.algorithm }]
+          list << { sid: l.sid(DECAP_FUNCTION), behavior: "End.DT6", locator: l.name, algorithm: l.algorithm } if @decap
           list
         end
         node + @locators.flat_map do |l|
-          @functions[l.name].map { |key, f| { sid: l.sid(f), behavior: "End.X", locator: l.name, adjacency: key } }
+          @functions[l.name].map do |key, f|
+            { sid: l.sid(f), behavior: "End.X", locator: l.name, algorithm: l.algorithm, adjacency: key }
+          end
         end
       end
 

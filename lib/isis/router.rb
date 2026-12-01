@@ -34,7 +34,9 @@ module ISIS
   #     locators:                   absent; needs ipv6: true
   #       - name: main
   #         prefix: fc00:0:1::/48
-  #         algorithm: 0            0 only until flex-algo locators
+  #         algorithm: 0            0, or 128 to 255 for an algorithm of
+  #                                 flex_algo (docs/design/srv6.md,
+  #                                 "Flex-algo locators")
   #         structure: {block: 32, node: 16, function: 16, argument: 0}
   #     interface: sr0              the dummy the End and End.DT6 SIDs sit on
   #     decap: true                 an End.DT6 SID per locator
@@ -44,7 +46,7 @@ module ISIS
   #   flex_algo: [{algorithm: 128, metric_type: delay, ...}]
   #                                 the algorithms this system takes part in
   #                                 (RFC 9350; FlexAlgoConfig has the keys);
-  #                                 needs segment_routing. A prefix gives
+  #                                 needs segment_routing or srv6. A prefix gives
   #                                 algorithm_sids: {128: 101}, an index
   #                                 per algorithm
   #   overload: false
@@ -189,7 +191,7 @@ module ISIS
     # The flex_algo list, checked (FlexAlgoConfig).
     def self.flex_config(config)
       FlexAlgoConfig.new(config[:flex_algo], affinity_map: affinity_map(config),
-                                             segment_routing: config[:segment_routing])
+                                             segment_routing: config[:segment_routing], srv6: config[:srv6])
     end
 
     # Refuses a ti_lfa that cannot apply, naming why.
@@ -481,17 +483,18 @@ module ISIS
       @segment_routing = SegmentRouting.from_config(@config[:segment_routing], router_id: @config[:router_id],
                                                     prefixes: @config.fetch(:prefixes, []),
                                                     ipv6: protocols.include?(:ipv6), no_adj_sid: no_adj_sid)
+      @flex_config = self.class.flex_config(@config)
       @srv6 = Srv6::Local.from_config(@config[:srv6], ipv6: protocols.include?(:ipv6), router_id: @config[:router_id],
                                       prefixes: @config.fetch(:prefixes, []),
-                                      ipv6_prefixes: @config.fetch(:ipv6_prefixes, []), no_end_x: circuits_without(:end_x))
-      @flex_config = self.class.flex_config(@config)
+                                      ipv6_prefixes: @config.fetch(:ipv6_prefixes, []), no_end_x: circuits_without(:end_x),
+                                      algorithms: @flex_config.algorithms)
       @flex_algos = {}
       @levels.each do |level|
         @databases[level] = Database.new(level: level, clock: @clock, scheduler: @scheduler, log: @log)
         unless @flex_config.empty?
           @flex_algos[level] = Spf::FlexAlgo.new(level: level, system_id: @system_id, database: @databases[level],
                                                  config: @flex_config, log: @log,
-                                                 policy: @segment_routing.receive_policy)
+                                                 policy: (@segment_routing || @srv6).receive_policy)
         end
         @originators[level] = originator(level)
         @flex_algos[level]&.originator = @originators[level]

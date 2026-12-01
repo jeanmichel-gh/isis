@@ -173,9 +173,10 @@ class TestRouterSrv6 < Minitest::Test
     s = v.srv6
     assert_equal [true, "sr0", true, "rfc"], s.values_at(:enabled, :interface, :decap, :receive_policy)
     assert_equal [{ name: "main", prefix: "fc00:0:1::/48", algorithm: 0, structure: STRUCTURE }], s[:locators]
-    assert_equal [{ sid: "fc00:0:1::", behavior: "End", kind: "end", locator: "main" },
-                  { sid: "fc00:0:1:1::", behavior: "End.DT6", kind: "decap", locator: "main" },
-                  { sid: "fc00:0:1:2::", behavior: "End.X", kind: "end_x", locator: "main", interface: "ab", neighbor: "r2" }],
+    assert_equal [{ sid: "fc00:0:1::", behavior: "End", kind: "end", locator: "main", algorithm: 0 },
+                  { sid: "fc00:0:1:1::", behavior: "End.DT6", kind: "decap", locator: "main", algorithm: 0 },
+                  { sid: "fc00:0:1:2::", behavior: "End.X", kind: "end_x", locator: "main", algorithm: 0, interface: "ab",
+                    neighbor: "r2" }],
                  s[:sids]
     nodes = s[:levels][1][:nodes]
     assert_equal %w[0000.0000.0001 0000.0000.0002], nodes.map { _1[:system_id] }.sort

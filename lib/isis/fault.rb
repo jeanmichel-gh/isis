@@ -374,6 +374,71 @@ module ISIS
        { unprotected: :no_decap_sid }]
     ].freeze
 
+    # Flex-algo's topologies again over SRv6 (docs/design/srv6.md,
+    # "Flex-algo locators", step 8): each FLEX_ALGO_TOPOLOGIES entry with
+    # every system running SRv6 alone, a locator of algorithm 0,
+    # fc00:0:N::/48, and one of FLEX_ALGO, fc00:80:N::/48, each with End
+    # and End.DT6 SIDs, while it takes part. What S holds for D's
+    # FLEX_ALGO locator: its route from FLEX_ALGO's tree, as the entry's
+    # expect has D's loopback, the locator's metric being 0 (RFC 9350
+    # section 14.2: "the paths to the locator prefix MUST be calculated
+    # using the specified Flex-Algorithm"); no route where S does not take
+    # part ("MUST NOT be installed").
+    #
+    # With repair, S's backup to D's FLEX_ALGO locator, SIDs as
+    # SRV6_TI_LFA writes them and all of FLEX_ALGO's ("LFA paths MUST only
+    # use SRv6 SIDs advertised specifically for the given
+    # Flex-Algorithm"), by SRV6_TI_LFA's three rules; and base_repair,
+    # S's backup to D's algorithm 0 locator, algorithm 0's SIDs. Written
+    # by hand, never computed. FRR 10.7.1 refuses SRv6 flex-algo
+    # (routescope docs/design/srv6-views.md), so there is no FRR column.
+    SRV6_FLEX_ALGO = {
+      fa_exclude_any: { winner: "D", first_hops: ["B"], metric: 10 },
+      fa_include_any: { winner: "D", first_hops: ["B"], metric: 10 },
+      fa_include_all: { winner: "D", first_hops: ["B"], metric: 10 },
+      fa_exclude_srlg: { winner: "D", first_hops: ["B"], metric: 10 },
+      fa_delay: { winner: "D", first_hops: ["B"], metric: 4_000 },
+      fa_te_metric: { winner: "D", first_hops: ["B"], metric: 6 },
+      fa_link_no_metric: { winner: "D", first_hops: ["B"], metric: 40_000 },
+      fa_last_resort: { winner: "D", first_hops: ["A"], metric: 0x1000000 },
+      fa_node_not_participating: { winner: "D", first_hops: ["B"], metric: 10 },
+      fa_one_way: { winner: "D", first_hops: ["A"], metric: 2 },
+      fa_partition: { winner: "D", unreachable: true },
+      fa_priority: { winner: "B", first_hops: ["B"], metric: 4_000 },
+      fa_system_id_tie: { winner: "B", first_hops: ["B"], metric: 4_000 },
+      fa_no_fad: { taking_part: false },
+      # FLEX_ALGO: B, the neighbour, is P and Q, 5.1's empty list, so B's
+      # End.DT6 of FLEX_ALGO alone by rule 2, as on ti_lfa_neighbor; S
+      # reaches B's FLEX_ALGO locator straight, at 5, so rule 3 adds
+      # nothing. Algorithm 0: the same by A, whose link to D is red and
+      # kept there, with A's End.DT6 of algorithm 0.
+      fa_ti_lfa_constraint: { winner: "D", first_hops: ["F"], metric: 2,
+                              repair: { case: :neighbor, first_hop: "B", sids: [[:decap, "B"]] },
+                              base_repair: { case: :neighbor, first_hop: "A", sids: [[:decap, "A"]] } }
+    }.freeze
+
+    # SRv6 flex-algo's own topology, written as FLEX_ALGO_TOPOLOGIES are,
+    # with srv6 as SRV6_FLEX_ALGO writes it: a repair whose list needs an
+    # End.X SID of FLEX_ALGO, where algorithm 0's needs none. FLEX_ALGO
+    # prunes A to D, so after S to F fails B is P but not Q (its path to D
+    # by A, S and F is 4, under its own link's 5), and B to D is P to Q,
+    # 5.3: B's End.X SID of FLEX_ALGO to D, then D's End.DT6 of FLEX_ALGO,
+    # B's End SID left out (RFC 9855 7.2). S reaches B's FLEX_ALGO locator
+    # by A, so rule 3 adds nothing. Algorithm 0 keeps A to D: A is P and Q.
+    SRV6_FLEX_TOPOLOGIES = [
+      [:fa_srv6_ti_lfa_end_x, "S protects its link to F; A to D is red, the FAD excludes red: the repair needs B's " \
+                              "End.X SID of #{FLEX_ALGO} to D, where algorithm 0's goes by A alone",
+       "RFC 9350 section 14.2",
+       { links: [["S", "F", 1, {}], ["F", "D", 1, {}], ["S", "A", 1, {}], ["A", "B", 1, {}], ["B", "D", 5, {}],
+                 ["A", "D", 2, { affinity: [1] }]] },
+       { "D" => { algorithm: FLEX_ALGO, priority: 100, subtlvs: [{ fad_exclude_admin_group: { groups: [1] } }] } },
+       { winner: "D", first_hops: ["F"], metric: 2,
+         repair: { link: "F", case: :p_and_q_adjacent, first_hop: "A", segments: [[:node, "B"], [:adj, "B", "D"]] } },
+       { winner: "D", first_hops: ["F"], metric: 2,
+         repair: { case: :p_and_q_adjacent, first_hop: "A", sids: [[:end_x, "B", "D"], [:decap, "D"]] },
+         base_repair: { case: :neighbor, first_hop: "A", sids: [[:decap, "A"]] } }]
+    ].freeze
+
     # The third group: packets that reach the PLR while it repairs, sent by
     # a host behind it. Each entry: [name, description, rfc, what is sent,
     # expect]. What is sent: :ip, an IPv4 UDP packet to the destination;
@@ -657,6 +722,19 @@ module ISIS
         { name: name, description: description, rfc: rfc, links: topology[:links],
           overloaded: topology.fetch(:overloaded, []), no_decap: topology.fetch(:no_decap, []), plr: plr,
           failure: failure, destination: destination, expect: expect, srv6: srv6 }
+      end
+    end
+
+    def srv6_flex_topology_names = SRV6_FLEX_ALGO.keys + SRV6_FLEX_TOPOLOGIES.map(&:first)
+
+    # The flex-algo topologies over SRv6, as Hashes: a flex topology's,
+    # with srv6, what S holds over SRv6 (SRV6_FLEX_ALGO); then SRv6
+    # flex-algo's own.
+    def srv6_flex_topologies
+      base = flex_topologies.filter_map { |e| (r = SRV6_FLEX_ALGO[e[:name]]) && e.merge(srv6: r) }
+      base + SRV6_FLEX_TOPOLOGIES.map do |name, description, rfc, topology, fads, expect, srv6|
+        { name: name, description: description, rfc: rfc, links: topology[:links],
+          not_taking_part: topology.fetch(:not_taking_part, []), fads: fads, expect: expect, srv6: srv6 }
       end
     end
 

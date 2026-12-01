@@ -129,9 +129,10 @@ links:
 | `lsp_buffer_size` | its LSP size budget, to spread prefixes over LSP Numbers |
 | `sid` | with `segment_routing`: its loopback's Prefix-SID index; needs an IPv4 `loopback` |
 | `srgb` | its own SRGB, a list of `{ start, size }`, in place of the file's |
-| `flex_algo` | with `segment_routing`: the algorithms it takes part in, as isisd's `flex_algo` list |
+| `flex_algo` | with `segment_routing` or `srv6`: the algorithms it takes part in, as isisd's `flex_algo` list |
 | `algorithm_sids` | its loopback's Prefix-SID index per algorithm, `{ 128: 103 }`; needs `flex_algo` and `loopback` |
 | `locator` | with `srv6`: its own locator, in place of the one numbered from its System ID; needs an IPv4 `loopback` |
+| `flex_locators` | with `srv6` and `flex_algo`: its own locator per algorithm, `{ 128: "fc00:81:2::/48" }`, in place of the one numbered in `flex_blocks` |
 
 ### segment_routing
 
@@ -168,10 +169,20 @@ simulator's own system takes `srv6` under `simulator:`, as isisd.
 isis4r-sim installs nothing: the simulated systems have no data plane.
 `sim.state` gives each system's `locator`, and whether it is withdrawn.
 
+With `flex_algo` too (`docs/design/srv6.md`, "Flex-algo locators"), a
+system advertises one more locator per algorithm of its `flex_algo`:
+its `flex_locators` gives it, or it is numbered as the main one in that
+algorithm's `flex_blocks`, so 0000.0000.0102 has `fc00:80:102::/48`
+with `flex_blocks: { 128: fc00:80::/32 }`. An algorithm with neither has
+no locator. Each has an End and an End.DT6 SID and an End.X SID of its
+algorithm on every link, since a simulated system selects no FAD and so
+prunes nothing, and goes in TLV 27 alone, never in TLV 236.
+
 | Key | Meaning |
 |---|---|
 | `block` | the block, `fc00:0::/32` by default; its length is the structure's `block` |
 | `structure` | `{ block, node, function, argument }`, 32, 16, 16 and 0 by default, as isisd's locator `structure` |
+| `flex_blocks` | a block per flex-algo, `{ 128: fc00:80::/32 }`, each the structure's `block` long |
 
 ```yaml
 srv6: {}

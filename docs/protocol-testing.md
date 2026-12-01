@@ -380,6 +380,55 @@ real routers, a network namespace per system
 either isisd or FRR's isisd. isisd is held to the entry; FRR to what
 it did on its recorded version. Both go in `docs/fault-matrix.md`.
 
+### Flex-algo's topologies over SRv6
+
+The same flex-algo topologies with SRv6 and no SR-MPLS
+(`docs/design/srv6.md`, "Flex-algo locators"):
+`ISIS::Fault::SRV6_FLEX_ALGO` gives each what S holds for D's locator
+of algorithm 128, written by hand. Every system has `fc00:0:N::/48` of
+algorithm 0 and, while it takes part, `fc00:80:N::/48` of 128, in TLV
+27 alone. The route to D's comes from 128's tree, at the locator's
+metric, 0, so each path is the one above (RFC 9350 14.2: "the paths to
+the locator prefix MUST be calculated using the specified
+Flex-Algorithm"); where S takes no part it has none ("MUST NOT be
+installed"). A repair is S's backup to that locator over SRv6, by the
+three rules of TI-LFA's topologies over SRv6, with SIDs of 128 only
+("LFA paths MUST only use SRv6 SIDs advertised specifically for the
+given Flex-Algorithm"), beside algorithm 0's to D's other locator.
+`ISIS::Fault::SRV6_FLEX_TOPOLOGIES` adds SRv6 flex-algo's own:
+`fa_srv6_ti_lfa_end_x`, whose repair needs an End.X SID of 128.
+
+| Entry | Expects |
+| --- | --- |
+| `fa_exclude_any` | D's FAD; via B, metric 10 |
+| `fa_include_any` | D's FAD; via B, metric 10 |
+| `fa_include_all` | D's FAD; via B, metric 10 |
+| `fa_exclude_srlg` | D's FAD; via B, metric 10 |
+| `fa_delay` | D's FAD; via B, metric 4000 |
+| `fa_te_metric` | D's FAD; via B, metric 6 |
+| `fa_link_no_metric` | D's FAD; via B, metric 40000 |
+| `fa_last_resort` | D's FAD; via A, metric 16777216 |
+| `fa_node_not_participating` | D's FAD; via B, metric 10 |
+| `fa_one_way` | D's FAD; via A, metric 2 |
+| `fa_partition` | D's FAD; D unreachable, no route |
+| `fa_priority` | B's FAD; via B, metric 4000 |
+| `fa_system_id_tie` | B's FAD; via B, metric 4000 |
+| `fa_no_fad` | S does not take part |
+| `fa_ti_lfa_constraint` | D's FAD; via F, metric 2; repair `neighbor` via B: End.DT6(B); algorithm 0's `neighbor` via A: End.DT6(A) |
+| `fa_srv6_ti_lfa_end_x` | D's FAD; via F, metric 2; repair `p_and_q_adjacent` via A: End.X(B-D), End.DT6(D); algorithm 0's `neighbor` via A: End.DT6(A) |
+
+```ruby
+ISIS::Fault.srv6_flex_topology_names     # the entries
+ISIS::Fault.srv6_flex_topologies         # each a flex topology, with srv6
+```
+
+`test/unit/fault_srv6_flex_topology_test.rb` runs each on ordinary
+Routers on simulated wires, and
+`test/interop/srv6_flex_algo_topology_test.rb` in network namespaces
+(`test/support/srv6_flex_topology_lab.rb`), isisd alone, for the fault
+matrix ("SRv6 flex-algo topologies"). FRR 10.7.1 refuses SRv6 flex-algo,
+so there is no FRR half.
+
 ### Packets at the PLR
 
 The catalog's third group, `ISIS::Fault::PACKETS`: packets that reach
@@ -475,6 +524,7 @@ flex-algo and SRv6 entry, topology and packet beside what the RFC
 expects. `rake fault_matrix` writes it, as root with FRR, from what the
 interop tests measured: `frr_sr_fault_test.rb`, `frr_ti_lfa_test.rb`,
 `kernel_ti_lfa_test.rb`, `frr_flex_fault_test.rb`,
-`frr_flex_algo_topology_test.rb`, `frr_srv6_fault_test.rb` and
-`frr_srv6_ti_lfa_test.rb`. `test/docs/fault_matrix_test.rb` fails when the
+`frr_flex_algo_topology_test.rb`, `frr_srv6_fault_test.rb`,
+`frr_srv6_ti_lfa_test.rb` and `srv6_flex_algo_topology_test.rb`, the
+last isisd alone. `test/docs/fault_matrix_test.rb` fails when the
 catalog gains an entry the matrix does not show.

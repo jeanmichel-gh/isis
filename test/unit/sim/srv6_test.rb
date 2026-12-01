@@ -39,14 +39,14 @@ class TestSimSrv6 < Minitest::Test
   end
 
   def start
-    @topology = ISIS::Sim::Topology.from_hash(topology_hash)
+    @topology = ISIS::Sim::Topology.from_hash(@hash || topology_hash)
     @sim = ISIS::Sim::Simulator.new(@topology, clock: @clock, scheduler: @scheduler, log: @log,
                                                host: SimHost.new(@wires, { "a" => "00:00:00:00:00:09" }))
     @dut = ISIS::Router.new({ system_id: "0000.0000.0001", hostname: "dut", minimum_lsp_interval: 1, ipv6: true,
                               router_id: "10.255.0.1",
                               srv6: { locators: [{ name: "main", prefix: "fc00:0:1::/48",
                                                    structure: { block: 32, node: 16, function: 16 } }] },
-                              interfaces: [{ name: "a", **HELLO }] },
+                              interfaces: [{ name: "a", **HELLO }] }.merge(@dut_more || {}),
                             clock: @clock, scheduler: @scheduler, log: @log,
                             host: SimHost.new(@wires, { "a" => "00:00:00:00:00:01" }))
     @sim.start
@@ -183,5 +183,54 @@ class TestSimSrv6 < Minitest::Test
     @sim.behave_stop
     run_for(4)
     assert_equal [P2], node("0000.0000.0102")[:locators].map { _1[:prefix] }
+  end
+
+  # Flex-algo locators (docs/design/srv6.md, "Flex-algo locators"): with
+  # flex_blocks, each simulated system in 128 advertises a locator of 128
+  # numbered in 128's block, p1 fc00:80:101::/48, or its own flex_locators,
+  # p2 fc00:81:2::/48; in TLV 27 only, with End.X SIDs of 128 on every
+  # link. s1 and the DUT take part too, the DUT with the FAD, so the DUT
+  # routes to each from 128's tree.
+  def test_flex_algo_locators
+    flex = [{ "algorithm" => 128, "advertise" => false }]
+    @hash = topology_hash
+    @hash["srv6"] = { "flex_blocks" => { "128" => "fc00:80::/32" } }
+    @hash["simulator"]["flex_algo"] = flex
+    @hash["simulator"]["srv6"]["locators"] << { "name" => "flex", "prefix" => "fc00:80:9::/48", "algorithm" => 128,
+                                               "structure" => STRUCTURE }
+    @hash["routers"][0]["flex_algo"] = flex
+    @hash["routers"][1].merge!("flex_algo" => flex, "flex_locators" => { "128" => "fc00:81:2::/48" })
+    @dut_more = { flex_algo: [{ algorithm: 128 }],
+                  srv6: { locators: [{ name: "main", prefix: "fc00:0:1::/48", structure: { block: 32, node: 16, function: 16 } },
+                                     { name: "flex", prefix: "fc00:80:1::/48", algorithm: 128,
+                                       structure: { block: 32, node: 16, function: 16 } }] } }
+    start
+    p1 = node("0000.0000.0101")
+    assert_equal [[P1, 0], ["fc00:80:101::/48", 128]], p1[:locators].map { [_1[:prefix], _1[:algorithm]] }
+    assert_equal [["fc00:80:101:2::", 128], ["fc00:80:101:3::", 128]],
+                 p1[:end_x_sids].select { _1[:algorithm] == 128 }.map { [_1[:sid], _1[:algorithm]] }.sort
+    assert_equal [[P2, 0], ["fc00:81:2::/48", 128]], node("0000.0000.0102")[:locators].map { [_1[:prefix], _1[:algorithm]] }
+    assert_empty findings
+    assert_equal [20, 128], [route("fc00:80:101::/48").metric, route("fc00:80:101::/48").locator.algorithm]
+    assert_equal [30, 128], [route("fc00:81:2::/48").metric, route("fc00:81:2::/48").locator.algorithm]
+    reach = @dut.databases[1].entries.filter_map(&:lsp).flat_map { _1.tlvs.to_a }.grep(ISIS::Tlv::Ipv6Reachability)
+                .flat_map(&:entries).map(&:prefix)
+    assert_empty reach.grep(/\Afc00:8[01]:/), "no locator of 128 in TLV 236"
+  end
+
+  def test_flex_locators_refused
+    hash = topology_hash
+    hash["routers"][0]["flex_locators"] = { "128" => "fc00:80:1::/48" }
+    e = assert_raises(ISIS::Sim::Topology::Error) { ISIS::Sim::Topology.from_hash(hash) }
+    assert_match(/flex_locators: 128 is not an algorithm of its flex_algo/, e.message)
+    hash = topology_hash.except("srv6")
+    hash["simulator"].delete("srv6")
+    hash["routers"][0].merge!("flex_algo" => [{ "algorithm" => 128 }], "flex_locators" => { "128" => "fc00:80:1::/48" })
+    e = assert_raises(ISIS::Sim::Topology::Error) { ISIS::Sim::Topology.from_hash(hash.merge("segment_routing" => {})) }
+    assert_match(/p1.flex_locators: needs an srv6 section/, e.message)
+    hash = topology_hash
+    hash["srv6"] = { "flex_blocks" => { "12" => "fc00:80::/32" } }
+    e = assert_raises(ISIS::Sim::Topology::Error) { ISIS::Sim::Topology.from_hash(hash) }
+    assert_match(/12 is not an algorithm, 128 to 255/, e.message)
   end
 end

@@ -32,14 +32,17 @@ module ISIS
   #   TLV 242  with segment routing, in LSP 0: the Router Capability with
   #            the SRGB, SR-Algorithm 0 and the SRLB (RFC 8667 section 3);
   #            with SRv6, the SRv6 Capabilities sub-TLV too (RFC 9352
-  #            section 2), and SR-Algorithm 0 when there is no SR-MPLS
+  #            section 2), and SR-Algorithm 0 when there is no SR-MPLS,
+  #            with the flex-algos taken part in and their FADs
   #   TLV 27   with SRv6, the SRv6 Locator TLV: each locator with its End
-  #            and End.DT6 SIDs, and the locators leaked or taken from the
+  #            and End.DT6 SIDs, a flex-algo's only while this system takes
+  #            part in it, and the locators leaked or taken from the
   #            other level (RFC 9352 section 7.1)
   #
   # With SRv6 (Srv6::Local), TLV 22 entries carry an End.X SID, or LAN
-  # End.X SIDs toward a pseudonode (RFC 9352 section 8), and TLV 236 the
-  # locators of algorithm 0 (section 5).
+  # End.X SIDs toward a pseudonode (RFC 9352 section 8), one per algorithm
+  # with a locator whose pruning keeps the link, and TLV 236 the locators
+  # of algorithm 0 (section 5).
   #
   # With segment routing (SegmentRouting), TLV 22 entries also carry
   # Adj-SIDs, or LAN-Adj-SIDs toward a pseudonode, and the wide TLV 135
@@ -552,8 +555,20 @@ module ISIS
       elsif @srv6
         # RFC 9352 section 3: algorithms go in "the Segment Routing
         # Algorithm sub-TLV, as defined in [RFC8667]", which section 3.2
-        # there says lists 0.
-        list << Tlv::RouterCapability.new(router_id: @srv6.router_id, subtlvs: extra + [SubTlv::SrAlgorithm.new([0])])
+        # there says lists 0. With flex-algo, each algorithm this system
+        # takes part in too, and its FADs, as SegmentRouting#capabilities
+        # sends them (RFC 9350 section 11.1: SR-Algorithm is how "a node
+        # ... advertises participation", for SR-MPLS and SRv6 alike).
+        algorithms = [0] + (@flex_algo ? @flex_algo.participating : [])
+        list << Tlv::RouterCapability.new(router_id: @srv6.router_id, subtlvs: extra + [SubTlv::SrAlgorithm.new(algorithms)])
+        (@flex_algo ? @flex_algo.fads : []).each do |fad|
+          tlv = list.last
+          if tlv.encode.bytesize - 2 + fad.encode.bytesize > 255
+            tlv = Tlv::RouterCapability.new(router_id: @srv6.router_id.to_s, subtlvs: [])
+            list << tlv
+          end
+          tlv.subtlvs << fad
+        end
       end
       list
     end
@@ -573,7 +588,7 @@ module ISIS
         n = c.is_neighbor or next
         # [ID, metric, addresses]; a simulated link answers without addresses.
         attributes = @link_attributes.empty? ? nil : @link_attributes[circuit_name(c)]
-        sids = (@segment_routing ? adj_sids(c, n.first) : []) + (@srv6 ? end_x_sids(c, n.first) : [])
+        sids = (@segment_routing ? adj_sids(c, n.first) : []) + (@srv6 ? end_x_sids(c, n.first, n[1], attributes) : [])
         [n[0], n[1], n[2], @segment_routing || @srv6 ? sids : nil, attributes]
       end
       reachability(neighbors, @prefixes, @external_prefixes, @leaked_prefixes, @area_prefixes) + locator_tlvs +
@@ -594,13 +609,27 @@ module ISIS
       end
     end
 
-    def end_x_sids(circuit, id)
+    # The End.X SIDs of the link to +id+, at +metric+ with +attributes+:
+    # algorithm 0's, and with SRv6 flex-algo locators one for each
+    # algorithm whose pruning keeps the link (Spf::FlexAlgo#keeping).
+    def end_x_sids(circuit, id, metric, attributes)
       name = circuit_name(circuit)
+      algorithms = flex_end_x(metric, attributes)
       if id.getbyte(-1).zero?
-        @srv6.end_x_sids(name, id.byteslice(0, 6))
+        @srv6.end_x_sids(name, id.byteslice(0, 6), algorithms: algorithms)
       else
-        @srv6.lan_end_x_sids(name, circuit.up_neighbors.map { |n| n.system_id.b })
+        @srv6.lan_end_x_sids(name, circuit.up_neighbors.map { |n| n.system_id.b }, algorithms: algorithms)
       end
+    end
+
+    # The flex-algos with a locator of this system's that keep a link at
+    # +metric+ with +attributes+. A simulated system's FlexAlgo, which
+    # selects no winner, keeps every link.
+    def flex_end_x(metric, attributes)
+      return [] unless @flex_algo && @srv6.flex?
+
+      kept = @flex_algo.respond_to?(:keeping) ? @flex_algo.keeping(attributes, metric) : @flex_algo.participating
+      kept & @srv6.locators.map(&:algorithm)
     end
 
     # TLV 27: this system's locators, then those leaked from Level 2 and
@@ -609,7 +638,7 @@ module ISIS
     def locator_tlvs
       return [] unless @srv6
 
-      entries = @srv6.locator_entries + @leaked_locators + @area_locators
+      entries = @srv6.locator_entries(@flex_algo ? @flex_algo.participating : []) + @leaked_locators + @area_locators
       groups = []
       size = 0
       entries.each do |e|

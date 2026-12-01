@@ -1042,6 +1042,55 @@ calculation), and comes after them:
   or a TLV 236 prefix, longer than the locator) are reported as
   findings, not prevented.
 
+**Built in step 8**, 2026-12-01, as above, with these choices the list
+did not make:
+
+- **`flex_algo` takes `srv6` alone.** It needed `segment_routing`, since
+  participation is SR-Algorithm; 9350 11.1 shares that sub-TLV between
+  SR-MPLS and SRv6, so either will do now. `algorithm_sids`, which are
+  Prefix-SIDs, still need `segment_routing`. With `srv6` alone, TLV 242
+  lists 0 and each algorithm taken part in, and carries the FADs, as
+  `SegmentRouting#capabilities` does.
+- **A locator's `algorithm`** is 0 or one of `flex_algo`'s; anything
+  else is refused by name, algorithm 1 included (strict SPF is not run).
+- **K's tree reads K's locators**, beside the Prefix-SIDs of K it read,
+  with the locator's metric; a FAPM is ignored (9350 section 8) and a
+  locator with D set is read too, at its metric: section 13.1, "the
+  Metric field in the Locator TLV of IS-IS MUST be used irrespective of
+  the M-flag". Those routes go into the IP routes, from K's tree, in
+  place of any algorithm 0 route to the same prefix (14.2's MUST is about
+  the locator). `show.routes` gives them `algorithm` K, and `show.flex_algo`
+  `locator: true`.
+- **End.X SIDs per algorithm** come from the first locator of that
+  algorithm, at functions from 2 of it. Whether K keeps a link is
+  9350 section 13's rules on the link's own attributes and IGP metric
+  (`Spf::Calculation.flex_link`, shared with the calculation), asked of
+  the winning FAD; a new winning FAD regenerates the LSP. A simulated
+  system selects no FAD, so it keeps every link.
+- **Our own SIDs of K are installed while our own LSP carries them**:
+  the locator only while isisd takes part in K, its End.X SIDs only on
+  links K keeps. `Spf::Srv6` reads that from our own LSPs, as anyone's.
+  Algorithm 0's are as before.
+- **An event of kind `srv6`**, `advertised` or `withdrawn`, with the
+  locator and the algorithm, when taking part in K starts or stops our
+  K locator. The others the spec lists (a locator learned or withdrawn,
+  a SID installed or refused, a finding) carry the algorithm already.
+- **The longest-match finding** stays one, `locator_not_longest`, its
+  text naming which hazard: "another locator, P of algorithm K" or "a
+  prefix, P". It is checked for algorithm 0's locators and for the
+  locators routed from a flex-algo's tree, not for those of an algorithm
+  isisd takes no part in, which it does not install.
+- **The simulator**: `srv6` gains `flex_blocks`, a block per algorithm,
+  and a router `flex_locators`, its own per algorithm (`docs/simulator.md`).
+- **The fault catalog**: `ISIS::Fault::SRV6_FLEX_ALGO`, flex-algo's
+  topologies over SRv6, and `SRV6_FLEX_TOPOLOGIES`, one of SRv6
+  flex-algo's own, `fa_srv6_ti_lfa_end_x`, whose repair needs an End.X
+  SID of 128 (`docs/protocol-testing.md`). They run on simulated wires
+  (`test/unit/fault_srv6_flex_topology_test.rb`) and in network
+  namespaces, isisd alone, for the fault matrix
+  (`test/interop/srv6_flex_algo_topology_test.rb`, "SRv6 flex-algo
+  topologies").
+
 ### API and CLI
 
 - New `show.srv6`: our locators, our SIDs with behaviour, function and
@@ -1065,8 +1114,8 @@ calculation), and comes after them:
   name }`, each checked as the file's `srv6` is, by the same code
   (`Srv6::Local.locator` and `.check`). The last locator is not
   withdrawn: `srv6` needs one. A locator advertised gives End and
-  End.DT6 SIDs; End.X SIDs come from the first of algorithm 0, so
-  withdrawing that one moves them to the next. Each is an event of
+  End.DT6 SIDs; End.X SIDs come from the first of each algorithm (step
+  8), so withdrawing that one moves them to the next. Each is an event of
   kind `srv6`, `advertised` or `withdrawn`.
 - `api.info` lists the new methods; routescope greys what an older
   isisd lacks.
@@ -1087,8 +1136,10 @@ srv6:
 
 With it, each simulated system advertises a locator, its End SID, an
 End.DT6 SID, and an End.X per link. A router may give its own
-`locator:`, and `algorithm:` with flex-algo. isis4r-sim installs
-nothing: the simulated systems have no data plane.
+`locator:`. With flex-algo, as built in step 8, a system with
+`flex_algo` advertises a locator per algorithm, numbered in that
+algorithm's `flex_blocks` or given by its `flex_locators`. isis4r-sim
+installs nothing: the simulated systems have no data plane.
 
 ### routescope
 
@@ -1321,7 +1372,7 @@ One pull request each, in order. Each is small.
 7. **`isis4r-srv6`.** The lab, with f1 and f2, and its scenarios.
 8. **Flex-algo locators**, after flex-algo's steps 4 and 5: locators
    and End.X SIDs per algorithm, the locator route from K's tree, TI-LFA
-   per algorithm over SRv6.
+   per algorithm over SRv6. Built 2026-12-01 ("Flex-algo locators").
 9. **uSID**, RFC 9800's NEXT-CSID: uN and uA instantiated with
     `flavors next-csid`, and compressed repair lists (9800 6.2).
 
@@ -1407,7 +1458,9 @@ every node.
 - **I6, SRv6 flex-algo.** Yes, step 8, after flex-algo's steps 4 and 5.
   A locator per algorithm, with `algorithm` on each locator, End.X SID
   and route in the API. FRR refuses it, so it is tested on isisd alone
-  and against the simulator; there is no interop peer for it yet.
+  and against the simulator; there is no interop peer for it yet. Built
+  2026-12-01: `algorithm` on `show.srv6`'s locators and SIDs and on
+  each node's End.X SIDs, and on `show.routes` for a locator route.
 - **I7, events.** The existing `spf` and `route` events cover the
   locator routes. A new kind, `srv6`, covers a locator learned or
   withdrawn, a SID allocated, installed, refused or withdrawn, and the
@@ -1449,4 +1502,5 @@ any of them before its step is built.
 6. **`behavior_not_allowed`**: under `:rfc`, ignore the SID and report.
 7. **This spec carries the flex-algo exception alone**: a locator of
    algorithm K is routed from K's tree. `flex-algo.md` is approved and
-   is not changed by this pull request.
+   is not changed by this pull request. Step 8 changed its calculation
+   section to say so, as "Flex-algo locators" asked.

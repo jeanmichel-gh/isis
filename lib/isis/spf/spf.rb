@@ -148,7 +148,12 @@ module ISIS
     #   entry with the up/down bit is left out, until the M flag is built.
     #   No default route toward an attached system.
     #
-    # The routes are for K's label table only; no IP route comes from them.
+    # The routes are for K's label table, and, with +srv6+, K's SRv6
+    # locators are among them: each system's locators of algorithm K, read
+    # as algorithm 0's are below, at the locator's metric. The Decision
+    # Process installs those as IPv6 routes, the one kind of IP route an
+    # algorithm gives (RFC 9350 section 14.2; docs/design/srv6.md,
+    # "Flex-algo locators").
     #
     # With +srv6+, a receive policy (:rfc, :strict or :lenient), algorithm
     # 0's calculation also reads each system's SRv6 locators of algorithm
@@ -414,6 +419,7 @@ module ISIS
           info[:flex_links] = read_flex_links(node, lsps)
           info[:links] = info[:flex_links].each_with_object({}) { |(n, _, m), h| keep_lower(h, n, m) if m }
           info[:prefixes] = read_flex_prefixes(lsps)
+          read_locators(node, lsps, info[:prefixes]) if @srv6
           info[:algorithms] = read_algorithms(lsps)
         end
         @nodes[node] = info
@@ -445,11 +451,27 @@ module ISIS
       # RFC 9350 section 13's five rules, in order, then the FAD's metric
       # type: the link's metric for K, or nil when a rule prunes it.
       def flex_metric(node, neighbor, igp, link, record: true)
-        d = @definition
-        affinity = link&.affinity || []
+        metric, rule = self.class.flex_link(@definition, affinity: link&.affinity, srlg: link&.srlg,
+                                                         min_delay: link&.min_delay, te_metric: link&.te_metric, igp: igp)
+        return metric unless rule
+
+        @pruned << [node, neighbor, rule] if record
+        nil
+      end
+
+      public
+
+      # A link under +definition+, a winning FAD: [its metric, nil], or
+      # [nil, the rule that prunes it]. +affinity+ is its groups, +srlg+
+      # its SRLGs, +min_delay+ and +te_metric+ its attributes, nil when not
+      # advertised, and +igp+ its IGP metric. The originator asks it of
+      # this system's own links, for their End.X SIDs per algorithm.
+      def self.flex_link(definition, affinity:, srlg:, min_delay:, te_metric:, igp:)
+        d = definition
+        affinity ||= []
         rule = if !d.exclude_any.empty? && !(affinity & d.exclude_any).empty?
                  :exclude_any
-               elsif !d.exclude_srlg.empty? && !((link&.srlg || []) & d.exclude_srlg).empty?
+               elsif !d.exclude_srlg.empty? && !((srlg || []) & d.exclude_srlg).empty?
                  :exclude_srlg
                elsif !d.include_any.empty? && (affinity & d.include_any).empty?
                  :include_any
@@ -457,17 +479,16 @@ module ISIS
                  :include_all
                end
         metric = case d.metric_type
-                 when 1 then link&.min_delay
-                 when 2 then link&.te_metric
+                 when 1 then min_delay
+                 when 2 then te_metric
                  else igp
                  end
         rule ||= :no_metric if metric.nil?
         rule ||= :max_metric if d.metric_type.zero? && metric == MAX_LINK_METRIC
-        return metric unless rule
-
-        @pruned << [node, neighbor, rule] if record
-        nil
+        rule ? [nil, rule] : [metric, nil]
       end
+
+      private
 
       # The prefixes with a Prefix-SID for K, each with its Offer, the SID
       # K's. A prefix with the up/down bit is inter-level, left out.
@@ -563,13 +584,18 @@ module ISIS
         found
       end
 
-      # The node's algorithm 0 locators into +prefixes+: a TLV 236 entry
-      # for the same prefix is kept and marked, else the locator is a
-      # prefix of its own.
+      # The node's locators of this calculation's algorithm into
+      # +prefixes+: a TLV 236 entry for the same prefix is kept and marked,
+      # else the locator is a prefix of its own. For a flex-algo, its
+      # locators at their own metric, a FAPM ignored (RFC 9350 section 8:
+      # "The IS-IS SRv6 Locator TLV includes the Algorithm and Metric
+      # fields, which MUST be used instead"), and those with D set too:
+      # section 13.1, "the Metric field in the Locator TLV of IS-IS MUST be
+      # used irrespective of the M-flag".
       def read_locators(node, lsps, prefixes)
         subject = SystemId.from_bytes(node.byteslice(0, 6)).to_s
         Srv6.read(lsps, policy: @srv6, subject: subject).locators.each do |loc|
-          next unless loc.algorithm.zero?
+          next unless loc.algorithm == @algorithm
 
           held = prefixes[loc.prefix]
           if held
