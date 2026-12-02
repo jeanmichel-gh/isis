@@ -20,9 +20,13 @@ isisd stopped ("Step 5's gate"). Step 6a, the injector, is built
 (#161, 2026-11-29). Step 6b, the `SRV6` entries in the fault matrix
 against FRR 10.5.1, is built (#166, 2026-11-29). Step 6d, `policy.srv6`,
 is built (#168, 2026-11-30). Step 6c, TI-LFA's topologies with SRv6
-SIDs, is built (#169, 2026-11-30). Step 7, the `isis4r-srv6` lab, is in
-review; its `ABOUT.md` has what its scenarios measured. Steps 8 and 9
-are not started.
+SIDs, is built (#169, 2026-11-30). Step 7, the `isis4r-srv6` lab, is
+built (#170, 2026-11-30); its `ABOUT.md` has what its scenarios
+measured. Step 8, flex-algo locators, is built (#172, 2026-12-01).
+Step 9, uSID, is built in two parts: 9a, uN and uA (#173,
+2026-12-01), and 9b, compressed repair lists (#174, 2026-12-01), with
+its topologies in the fault matrix (#175, 2026-12-02). All nine steps
+are built.
 
 This is P6's IS-IS half in routescope's `docs/protocol-coverage.md`:
 "IS-IS SRv6 locators and SIDs, BGP services over SRv6. The VM's kernel
