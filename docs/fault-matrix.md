@@ -4,7 +4,7 @@ What isisd and FRR's isisd do with each entry of the fault catalog
 (`ISIS::Fault`, `docs/protocol-testing.md`), beside what the RFC
 expects. As bfd4r's and vtep4r's `docs/fault-matrix.md`.
 
-**Generated** by `rake fault_matrix` on 2026-12-01, Linux 7.0.0-1018-aws,
+**Generated** by `rake fault_matrix` on 2026-12-01, Linux 7.0.0-1020-azure,
 isis4r 0.1.0, Ruby 3.3.14, FRR 10.5.1. Do not edit it by hand; run again, as root:
 
 ```sh
@@ -250,4 +250,4 @@ known gap of isisd: a label route has no backup in the kernel
 The catalog's behaviours act over time and are not in the matrix.
 `test/unit/sim/behaviour_test.rb` runs each against a PLR.
 
-Differs from the RFC: `fad_subtlv_twice` (FRR isisd), `fad_split_differs` (FRR isisd), `fad_split_subtlv_twice` (FRR isisd), `fad_s_bit` (FRR isisd), `fad_eag_length` (FRR isisd), `locator_size_invalid` (FRR isisd), `prefix_sid_vl_invalid` (FRR isisd), `algorithm_not_advertised` (FRR isisd), `packet_prefix_sid` (isisd), `packet_ip` (FRR isisd), `packet_prefix_sid` (FRR isisd), `ti_lfa_pq_node` (FRR isisd), `ti_lfa_figure_1` (FRR isisd), `ti_lfa_too_deep` (FRR isisd), `ti_lfa_figure_2` (FRR isisd), `fa_link_no_metric` (FRR isisd), `fa_priority` (FRR isisd), `fa_delay` (FRR isisd), `fa_last_resort` (FRR isisd), `fa_exclude_srlg` (FRR isisd), `fa_system_id_tie` (FRR isisd), `fa_te_metric` (FRR isisd), `ti_lfa_too_deep` (FRR isisd), `ti_lfa_p_and_q_adjacent` (FRR isisd), `ti_lfa_pq_node` (FRR isisd), `ti_lfa_figure_1` (FRR isisd).
+Differs from the RFC: `fad_subtlv_twice` (FRR isisd), `fad_split_differs` (FRR isisd), `fad_split_subtlv_twice` (FRR isisd), `fad_s_bit` (FRR isisd), `fad_eag_length` (FRR isisd), `locator_size_invalid` (FRR isisd), `prefix_sid_vl_invalid` (FRR isisd), `algorithm_not_advertised` (FRR isisd), `packet_ip` (FRR isisd), `packet_prefix_sid` (FRR isisd), `packet_prefix_sid` (isisd), `ti_lfa_figure_1` (FRR isisd), `ti_lfa_figure_2` (FRR isisd), `ti_lfa_too_deep` (FRR isisd), `ti_lfa_pq_node` (FRR isisd), `fa_te_metric` (FRR isisd), `fa_delay` (FRR isisd), `fa_priority` (FRR isisd), `fa_system_id_tie` (FRR isisd), `fa_link_no_metric` (FRR isisd), `fa_exclude_srlg` (FRR isisd), `fa_last_resort` (FRR isisd), `ti_lfa_pq_node` (FRR isisd), `ti_lfa_srv6_usid` (FRR isisd), `ti_lfa_p_and_q_adjacent` (FRR isisd), `ti_lfa_figure_1` (FRR isisd), `ti_lfa_too_deep` (FRR isisd), `ti_lfa_srv6_usid_figure_1` (FRR isisd).
