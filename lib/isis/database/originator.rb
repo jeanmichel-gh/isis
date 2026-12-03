@@ -471,8 +471,7 @@ module ISIS
     end
 
     # Clause 7.3.5: regenerate "at intervals of at most
-    # maximumLSPGenerationInterval seconds", content changed or not. The
-    # jitter clause 10.1 asks for is not applied yet.
+    # maximumLSPGenerationInterval seconds", content changed or not.
     def refresh
       generate("refresh, #{@refresh_interval} s since the last (RFC 1142 7.3.5)", event: false)
     end
@@ -843,10 +842,13 @@ module ISIS
 
     # Clause 7.3.6: "The timer maximumLSPGenerationInterval shall not be
     # reset" by an event, so only the first generation and a refresh set it.
+    # Clause 7.3.5 regenerates "at intervals of at most
+    # maximumLSPGenerationInterval seconds, with jitter applied as described
+    # in 10.1", so each wait is drawn afresh, up to a quarter shorter.
     def schedule_refresh
       return if @refresh_timer && !@refreshing
 
-      @refresh_timer = @scheduler.after(@refresh_interval) do
+      @refresh_timer = @scheduler.after(@scheduler.jittered(@refresh_interval)) do
         @refreshing = true
         refresh
         @refreshing = false

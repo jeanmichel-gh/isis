@@ -41,10 +41,14 @@ module ISIS
         end
       end
 
-      attr_reader :clock
+      attr_reader :clock, :jitter
 
-      def initialize(clock)
+      # +jitter+ answers #call(base) with a jittered interval, clause 10.1
+      # (Jitter). Hand it Jitter.new(random: Random.new(seed)) for a run
+      # that repeats, or Jitter::NONE for exact intervals.
+      def initialize(clock, jitter: Jitter.new)
         @clock = clock
+        @jitter = jitter
         @timers = []
         @seq = 0
       end
@@ -59,6 +63,12 @@ module ISIS
         raise ArgumentError, "delay must not be negative (#{delay})" if delay.negative?
 
         at(now + delay, &callback)
+      end
+
+      # +base+ seconds with the jitter of RFC 1142 clause 10.1 applied: what
+      # a periodic timer whose expiry sends a PDU waits.
+      def jittered(base)
+        @jitter.call(base)
       end
 
       # Run the block at clock time +time+. A time already past is due at

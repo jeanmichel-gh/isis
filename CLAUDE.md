@@ -122,7 +122,8 @@ lib/isis/subtlv/           sub-TLVs, grouped by the TLV that carries them,
 lib/isis/link/             getting bytes on and off a link: LLC framing,
                            and the transports, real over datalink-socket
                            and simulated for tests
-lib/isis/runtime/          the injected monotonic clock and the scheduler
+lib/isis/runtime/          the injected monotonic clock, the scheduler, and
+                           the jitter of clause 10.1 on periodic timers
 lib/isis/adjacency/        hello generation and the adjacency state machines
 lib/isis/database/         the per level LSP databases and flooding
 lib/isis/receive/          the receive policy: what a received PDU may change
@@ -1824,8 +1825,6 @@ sent without traffic engineering, and no TE attribute is carried.
 
 **Left in the core**, found in the code's own comments:
 
-* Jitter on the LSP refresh timer, clause 10.1
-  (`database/originator.rb`).
 * Jitter on the hello, PSNP and CSNP timers, clause 10.1
   (`adjacency/lan_circuit.rb`, `adjacency/p2p_level.rb`).
 * Hello padding: to maxsize on a LAN, clause 8.4.1
@@ -2333,8 +2332,8 @@ hellos, each system's prefix groups, each link's number and the metric
 style, which routescope's simulated area panel reads; `neighbor.start` on
 a circuit already sending leaves it alone, where it used to start a
 second hello timer. routescope's IS-IS scenario conditions and its sim
-actions for isis4r-sim are built (routescope #35 and #36). Not yet in
-the originator: jitter on the refresh timer (clause 10.1). Not yet in the update process: PSNP jitter. A database too large
+actions for isis4r-sim are built (routescope #35 and #36). The
+refresh timer is jittered (clause 10.1, 2026-12-03). Not yet in the update process: PSNP jitter. A database too large
 for one CSNP or PSNP is sent as a set (2026-11-14). Not yet done in the hellos: the padding RFC 1142 clause
 8.2.3 c asks for on the first IIH, and hello timer jitter. The gem has not been
 published. It is licensed as bgp4r is, GPLv3 or later, or the conditions in
