@@ -57,6 +57,44 @@ class TestLanCircuit < Minitest::Test
     assert_equal [["fe80::b"]], @circuits[:a].neighbors.values.map(&:ipv6_addresses)
   end
 
+  # Clause 8.4.1: LAN hellos padded to maxsize, the originating LSP buffer
+  # size, 1492 octets by default; 300 when that is the budget. The digest
+  # covers the padding, so a keyed hello is padded and still checks.
+  def test_hellos_are_padded_to_the_lsp_buffer_size
+    circuit(:a)
+    assert_equal 1492, @circuits[:a].build_hello.encode.bytesize
+    orig = ISIS::Originator.new(system_id: IDS[:a], database: ISIS::Database.new(level: 1, clock: @clock),
+                                scheduler: @scheduler, log: ISIS::Runtime::Log.new(clock: @clock), buffer_size: 300)
+    circuit(:b, originator: orig, database: orig.database, hello_key: "k")
+    hello = @circuits[:b].build_hello
+    assert_equal 300, hello.encode.bytesize
+    assert_kind_of ISIS::Tlv::Padding, hello.tlvs.to_a.last
+    assert ISIS::Pdu.factory(ISIS::Octets.new(hello.encode)).authentic?("k")
+  end
+
+  # maxsize is the larger of dataLinkBlocksize and the buffer size: on a
+  # 1500 octet MTU, 1497 after the three LLC octets, as FRR 10.7.1 pads.
+  def test_hellos_are_padded_to_the_data_link_blocksize_when_larger
+    circuit(:a, data_link_blocksize: 1497)
+    assert_equal 1497, @circuits[:a].build_hello.encode.bytesize
+    circuit(:b, data_link_blocksize: 1000)
+    assert_equal 1492, @circuits[:b].build_hello.encode.bytesize
+  end
+
+  # FRR's `isis hello padding`: disabled never pads, and
+  # during-adjacency-formation pads until an adjacency is Up.
+  def test_hello_padding_modes
+    circuit(:a, hello_padding: :disabled)
+    assert_operator @circuits[:a].build_hello.encode.bytesize, :<, 100
+    circuit(:a, hello_padding: "during-adjacency-formation")
+    circuit(:b)
+    assert_equal 1492, @circuits[:a].build_hello.encode.bytesize
+    start(:a, :b)
+    run_for(4)
+    assert_equal({ "0000.0000.000b" => :up }, states(@circuits[:a]))
+    assert_operator @circuits[:a].build_hello.encode.bytesize, :<, 100
+  end
+
   def test_two_systems_come_up
     circuit(:a)
     circuit(:b)

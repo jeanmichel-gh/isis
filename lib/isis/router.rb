@@ -72,6 +72,11 @@ module ISIS
   #       priority: 64              broadcast only
   #       hello_interval: 3
   #       hello_multiplier: 10
+  #       hello_padding: always     hellos padded to the larger of the MTU
+  #                                 less LLC's 3 octets and the LSP buffer
+  #                                 size (RFC 1142 8.2.3 c, 8.4.1); or
+  #                                 during-adjacency-formation, or disabled,
+  #                                 as FRR's `isis hello padding`
   #       adj_sid: true             false: no Adj-SID for its adjacencies
   #       end_x: true               false: no SRv6 End.X SID for them
   #       bfd: false                true: BFD for its adjacencies, through
@@ -108,7 +113,7 @@ module ISIS
     NETWORKS = %w[point-to-point broadcast].freeze
 
     # The keys an interface may give, as the class comment lists them.
-    INTERFACE_KEYS = %i[name network ip_addresses metric priority hello_interval hello_multiplier
+    INTERFACE_KEYS = %i[name network ip_addresses metric priority hello_interval hello_multiplier hello_padding
                         adj_sid end_x bfd bfd_tlv ti_lfa affinity delay te_metric srlg].freeze
 
     # The highest affinity group: FRR 10.7.1's affinity-map takes bit
@@ -584,8 +589,11 @@ module ISIS
 
     # The settings an interface may give, and the circuit keyword each
     # becomes.
-    def circuit_options(c)
-      options = c.slice(:hello_interval, :hello_multiplier, :metric, :bfd_tlv)
+    def circuit_options(c, link)
+      options = c.slice(:hello_interval, :hello_multiplier, :hello_padding, :metric, :bfd_tlv)
+      # dataLinkBlocksize for the hellos' padding (RFC 1142 8.2.3 c, 8.4.1):
+      # the link's MTU less the three octets of the LLC header.
+      options[:data_link_blocksize] = link[:mtu] - Datalink::LLC::SIZE if link[:mtu]
       options.merge!(bfd: @bfd, bfd_interface: c[:name]) if c[:bfd]
       options
     end
@@ -599,7 +607,7 @@ module ISIS
                                hello_key: @config[:hello_key], areas: @config.fetch(:areas, ["49.0001"]),
                                ip_addresses: Array(c[:ip_addresses]), protocols: protocols,
                                ipv6_addresses: protocols.include?(:ipv6) ? Array(link[:link_local]) : [],
-                               **circuit_options(c))
+                               **circuit_options(c, link))
       Interface.new(name: c[:name], network: c[:network], transport: link[:transport],
                     circuits: @levels.to_h { |l| [l, circuit] })
     end
@@ -616,7 +624,7 @@ module ISIS
                                ip_addresses: Array(c[:ip_addresses]), priority: c.fetch(:priority, LanCircuit::PRIORITY),
                                protocols: protocols,
                                ipv6_addresses: protocols.include?(:ipv6) ? Array(link[:link_local]) : [],
-                               **circuit_options(c))]
+                               **circuit_options(c, link))]
       end
       Interface.new(name: c[:name], network: c[:network], transport: link[:transport], circuits: circuits)
     end

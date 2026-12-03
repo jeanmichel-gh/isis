@@ -1828,9 +1828,6 @@ sent without traffic engineering, and no TE attribute is carried.
 
 **Left in the core**, found in the code's own comments:
 
-* Hello padding: to maxsize on a LAN, clause 8.4.1
-  (`adjacency/lan_circuit.rb`), and on the first point to point IIH,
-  clause 8.2.3 c.
 * The purge of a corrupted LSP, RFC 1142 clause 7.3.14 e. isis4r drops
   an LSP whose checksum is wrong and starts no purge
   (`database/update_process.rb`, in `receive_lsp`).
@@ -2336,8 +2333,12 @@ second hello timer. routescope's IS-IS scenario conditions and its sim
 actions for isis4r-sim are built (routescope #35 and #36). The
 refresh, hello, PSNP and CSNP timers are jittered (clause 10.1,
 2026-12-03), all but the DIS's hello, as clause 8.4.3 a's footnote asks. A database too large
-for one CSNP or PSNP is sent as a set (2026-11-14). Not yet done in the hellos: the padding RFC 1142 clause
-8.2.3 c asks for on the first IIH. The gem has not been
+for one CSNP or PSNP is sent as a set (2026-11-14). Hellos are padded
+to maxsize, the larger of the link's MTU less the LLC header and the LSP
+buffer size (clauses 8.2.3 c and 8.4.1, `HelloPadding`, 2026-12-03), as
+FRR 10.7.1 pads them, with per interface `hello_padding` as FRR's `isis
+hello padding`.
+The gem has not been
 published. It is licensed as bgp4r is, GPLv3 or later, or the conditions in
 `LICENSE.txt`. Update this paragraph when that changes.
 

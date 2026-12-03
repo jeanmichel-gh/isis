@@ -49,6 +49,23 @@ class TestP2pCircuit < Minitest::Test
     log.events.select { |e| e.kind == :adjacency }.map { |e| [e.data[:from], e.data[:to]] }
   end
 
+  # Clause 8.2.3 c: the first IIH padded to maxsize, 1492 by default; with
+  # FRR's default, always, every one. during-adjacency-formation stops
+  # once the adjacency is Up; disabled never pads.
+  def test_hello_padding
+    assert_equal 1492, @a.build_hello.encode.bytesize
+    assert_equal 9497, circuit(A_ID, "00:00:00:00:00:0a", @log_a, name: "a-eth4",
+                               data_link_blocksize: 9497).build_hello.encode.bytesize
+    a = circuit(A_ID, "00:00:00:00:00:0a", @log_a, name: "a-eth2", hello_padding: :disabled)
+    assert_operator a.build_hello.encode.bytesize, :<, 100
+    @a = circuit(A_ID, "00:00:00:00:00:0a", @log_a, name: "a-eth3", hello_padding: :during_adjacency_formation)
+    assert_equal 1492, @a.build_hello.encode.bytesize
+    start_both
+    run_for(7)
+    assert @a.up?
+    assert_operator @a.build_hello.encode.bytesize, :<, 100
+  end
+
   def test_both_reach_up_through_initializing
     start_both
     run_for(7)

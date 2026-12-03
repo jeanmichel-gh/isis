@@ -32,7 +32,6 @@ module ISIS
   # A DIS that resigns purges its pseudonode LSP, and one that takes over
   # purges its predecessor's (clause 7.2.3).
   #
-  # Not here yet: hello padding to maxsize (clause 8.4.1).
   class LanCircuit
     include UpdateProcess
     include Bfd::Circuit
@@ -96,7 +95,8 @@ module ISIS
                    metric: 10, area_key: nil, complete_snp_interval: COMPLETE_SNP_INTERVAL,
                    partial_snp_interval: PARTIAL_SNP_INTERVAL,
                    lsp_transmission_interval: MINIMUM_BROADCAST_LSP_TRANSMISSION_INTERVAL, circuit_type: nil,
-                   bfd: nil, bfd_interface: nil, bfd_tlv: nil)
+                   bfd: nil, bfd_interface: nil, bfd_tlv: nil, hello_padding: :always,
+                   data_link_blocksize: nil)
       raise ArgumentError, "a LAN circuit is Level 1 or Level 2, not #{level.inspect}" unless [1, 2].include?(level)
       # The Circuit Type its hellos carry: :l1 or :l1l2 at Level 1, :l2 or
       # :l1l2 at Level 2. :l1l2 says this system runs both levels on the
@@ -130,6 +130,8 @@ module ISIS
       @ipv6_addresses = ipv6_addresses
       @protocols = protocols
       @hello_key = hello_key
+      @hello_padding = HelloPadding.mode(hello_padding)
+      @data_link_blocksize = data_link_blocksize
       setup_bfd(bfd, bfd_interface, bfd_tlv)
       @neighbors = {} # LAN address as a String => Neighbor
       @dis = nil      # nil, :self, or the Neighbor elected
@@ -289,6 +291,23 @@ module ISIS
       # IIHs." While the adjacency is not Up: Bfd::Circuit says why.
       listed = @neighbors.values.reject { |n| bfd_hidden?(n) }.map(&:snpa)
       tlvs << Tlv::IsNeighbors.new(listed) unless listed.empty?
+      hello = lan_hello(tlvs)
+      return hello unless HelloPadding.pad?(@hello_padding, up: !up_neighbors.empty?)
+
+      # Clause 8.4.1: padded to maxsize, measured on the hello as built.
+      lan_hello(tlvs + HelloPadding.tlvs(hello.encode.bytesize, hello_maxsize))
+    end
+
+    # Clause 8.4.1: maxsize for a Level n hello is the larger of
+    # dataLinkBlocksize, when the host gave the link's MTU, and
+    # originatingLnLSPBufferSize.
+    def hello_maxsize
+      [@data_link_blocksize, @originator ? @originator.buffer_size : Originator::LSP_BUFFER_SIZE].compact.max
+    end
+
+    attr_reader :hello_padding
+
+    def lan_hello(tlvs)
       hello = Pdu::LanHello.new(level: @level, circuit_type: @circuit_type,
                                 source_id: Octets.new(@system_id), holding_time: holding_time,
                                 priority: @priority, lan_id: Octets.new(lan_id),

@@ -53,6 +53,23 @@ class TestRouter < Minitest::Test
     refute_nil b.decisions[1].routes.values.find { |r| r.prefix.to_s == "192.0.2.10/32" }
   end
 
+  # hello_padding per interface, as FRR's `isis hello padding`: hellos are
+  # padded to the LSP buffer size by default (RFC 1142 8.2.3 c, 8.4.1),
+  # and not with disabled.
+  def test_hello_padding_per_interface
+    a, b = pair({ lsp_buffer_size: 1000 },
+                { interfaces: [{ name: "ab", ip_addresses: ["10.0.12.2"], hello_padding: "disabled" }] })
+    assert_equal 1000, a.interfaces.first.circuits[1].build_hello.encode.bytesize
+    assert_operator b.interfaces.first.circuits[1].build_hello.encode.bytesize, :<, 100
+    host = SimHost.new(@wires, { "ab" => "00:00:00:00:00:0c" })
+    host.mtus["ab"] = 1500
+    c = ISIS::Router.new({ system_id: "0000.0000.000c", interfaces: [{ name: "ab" }] },
+                         clock: @clock, scheduler: @scheduler, log: @log, host: host)
+    assert_equal 1497, c.interfaces.first.circuits[1].build_hello.encode.bytesize, "the MTU less LLC's 3"
+    e = assert_raises(ArgumentError) { pair({ interfaces: [{ name: "ab", hello_padding: "often" }] }) }
+    assert_match(/hello_padding/, e.message)
+  end
+
   # The hostname goes in the LSP (TLV 137), and the interfaces' addresses
   # in TLV 132 when the configuration gives none of its own.
   def test_lsp_carries_the_hostname_and_the_interface_addresses
