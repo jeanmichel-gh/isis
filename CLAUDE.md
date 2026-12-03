@@ -150,6 +150,8 @@ test/unit/                 mirrors lib/isis/, one test file per source file
 test/docs/                 the tests that hold each guide in docs/ to the code
 test/scenario/             router scenarios on simulated time, run with and
                            without controls: pass-through equivalence
+test/bench/                measurements run by hand, as root, outside the
+                           suite; the guide that cites each has its results
 test/fixtures/             PDUs captured from real routers, as hex, named
                            for the router and version that sent them
 test/functional/           tests that put PDUs on a real interface
@@ -2428,7 +2430,10 @@ interface (`Spf::Backups`, `show.ti_lfa`, #107). Step 2b: the IP
 backups in the kernel at the route's priority plus 100, and
 `ignore_routes_with_linkdown`, so carrier loss switches them with no
 daemon (`test/interop/kernel_backup_test.rb`). Step 2c, the switch on a
-failure carrier does not show, is measured first. Step 3:
+failure carrier does not show, measured 2026-12-03 (`docs/ti-lfa.md`,
+"Convergence"): isisd rewrites its routes 2 to 214 ms after detection,
+and the loss is in the hold time on carrier loss and in micro-loops
+after; not built, pending the owner's decision. Step 3:
 `ti_lfa: node`, node protection with link fallback. Step 5b:
 `policy.ti_lfa`, the mode changed while isisd runs.
 Step 6e3 (#133, s1's wait for eth1 in #149):
