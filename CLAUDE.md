@@ -1828,9 +1828,6 @@ sent without traffic engineering, and no TE attribute is carried.
 
 **Left in the core**, found in the code's own comments:
 
-* The purge of a corrupted LSP, RFC 1142 clause 7.3.14 e. isis4r drops
-  an LSP whose checksum is wrong and starts no purge
-  (`database/update_process.rb`, in `receive_lsp`).
 * Interface subnets are not advertised. isisd puts only its config's
   `prefixes` in its LSPs; FRR also advertises each interface's subnet.
   So in the isis4r-frr lab, r1 learns its own link subnets from f1 and
@@ -2036,7 +2033,8 @@ and a resigning DIS purges its pseudonode, a new one its predecessor's
 which is what FRR 8.4.4 sends, byte for byte
 (`test/fixtures/frr-8.4.4-l1-lsp-purge.hex`); with an area key it
 carries TLV 10 (RFC 5304 section 2). A corrupted LSP is dropped and not
-purged, although RFC 1142 7.3.14 e asks for a purge. **Phase 2 gate 1 is
+purged, as ISO 10589:2002 7.3.14.2 e has it where RFC 1142 7.3.14 e
+purged (RFC 3719 section 8; settled 2026-12-03, below). **Phase 2 gate 1 is
 met against FRR 8.4.4**, measured 2026-11-01:
 `test_databases_agree_through_a_dis_change_to_frr` and `..._to_isis4r`
 have the databases agree through a DIS change either way, the old DIS's
@@ -2960,6 +2958,16 @@ confidently said:
   metric-type should never be seen in TLV 128" (2.1); and section 3's
   six step order of preference, internal metric type first and
   L2->L1 inter-area after intra-area at each type.
+* **A corrupted LSP is discarded, not purged**, read 2026-12-03. RFC
+  3719 section 8 quotes ISO 10589:2002 7.3.14.2 e: an LSP "with an
+  incorrect LSP Checksum or with an invalid PDU syntax SHOULD 1) generate
+  a corruptedLSPReceived circuit event, 2) discard the PDU", the purge of
+  RFC 1142 7.3.14 e having "been found to be disruptive". RFC 6232
+  section 2 calls a purge on a corrupted LSP a deficiency of
+  implementations that predate that corrigendum. RFC 3719 section 7: a
+  zero checksum with a non-zero lifetime is a checksum error too. The
+  2002 text is second hand, through RFC 3719. `receive_lsp` follows it,
+  with the event `corrupted_lsp_received`.
 * **RFC 1195 section 5.3.1** for TLV 129, "one octet per protocol", and
   TLV 132, "four octets per address", with a hello carrying TLV 132 "once
   only" and "up to a maximum of 63 IP addresses". Read through the

@@ -399,6 +399,47 @@ class TestP2pCircuit < Minitest::Test
     assert_nil held(@a)
   end
 
+  # ISO 10589:2002 7.3.14.2 e, as RFC 3719 section 8 quotes it: an LSP
+  # "with an incorrect LSP Checksum ... SHOULD 1) generate a
+  # corruptedLSPReceived circuit event, 2) discard the PDU". RFC 1142
+  # 7.3.14 e's purge is the 1990 rule; RFC 6232 section 2 calls purging on
+  # a corrupted LSP an implementation deficiency. So no purge goes out and
+  # nothing is held.
+  def test_a_corrupted_lsp_is_discarded_and_not_purged
+    seed(@a, lsp(sequence: 5))
+    up_both
+    run_for(5)
+    before = sent(ISIS::Pdu::Lsp).size
+    bad = ISIS::Pdu.factory(ISIS::Octets.new(lsp(sequence: 6).encode.tap { |o| o[24, 2] = "\xde\xad".b }))
+    assert_equal :checksum, @b.receive_lsp(bad)
+    run_for(5)
+    assert_equal before, sent(ISIS::Pdu::Lsp).size
+    assert(sent(ISIS::Pdu::Lsp).none? { |l| l.lifetime.zero? })
+    assert_equal [5, 5], [held(@a).sequence, held(@b).sequence]
+    event = @b.log.events.reverse.find { |e| e.kind == :refused }
+    assert_equal :corrupted_lsp_received, event.data[:event]
+  end
+
+  # RFC 3719 section 7: "An implementation SHOULD treat all LSPs with a zero
+  # checksum and a non-zero remaining lifetime as if they had as checksum
+  # error." An LSP whose Fletcher sums do come out zero with a Checksum of
+  # 0000, by two octets of an unknown TLV chosen for it, is still refused.
+  def test_a_zero_checksum_is_a_checksum_error
+    up_both
+    octets = ISIS::Pdu::Lsp.new(level: 1, lsp_id: THIRD, lifetime: 1200, sequence: 5,
+                                tlvs: [ISIS::Tlv::AreaAddresses.new("49.0001"),
+                                       ISIS::Tlv::Unknown.new(250, "\x00\x00".b)]).encode
+    start = ISIS::Pdu::Lsp.span_start
+    octets[start + 6 + 2 + 4, 2] = "\x00\x00".b
+    span = octets.byteslice(start..)
+    octets[-2, 2] = ISIS.fletcher(span, span.bytesize - 2)
+    zero = ISIS::Pdu.factory(ISIS::Octets.new(octets))
+    assert_equal 0, zero.checksum
+    assert zero.checksum_ok?, "the sums come out zero"
+    assert_equal :checksum, @a.receive_lsp(zero)
+    assert_nil held(@a)
+  end
+
   # Clause 7.3.15 applies to circuits "over which routeing messages are to
   # be exchanged", so with no adjacency up an LSP changes nothing.
   def test_nothing_is_stored_without_an_adjacency
