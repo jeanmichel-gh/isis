@@ -10,7 +10,7 @@ require "tmpdir"
 class TestDaemonSimApi < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @log = ISIS::Runtime::Log.new(clock: @clock)
     wires = Hash.new { |h, k| h[k] = ISIS::Link::SimulatedWire.new }
     topology = ISIS::Sim::Topology.from_hash({

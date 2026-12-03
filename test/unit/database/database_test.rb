@@ -138,7 +138,7 @@ class TestDatabasePurge < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @db = ISIS::Database.new(level: 1, clock: @clock, scheduler: @scheduler)
     @circuit = Circuit.new
     @db.attach(@circuit)

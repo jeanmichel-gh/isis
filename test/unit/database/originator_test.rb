@@ -14,7 +14,7 @@ class TestOriginator < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     TestLogs.heading(name)
     @log_a = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock), tracer: TestLogs.tracer(@clock))
@@ -481,7 +481,7 @@ class TestOriginatorLevel2 < Minitest::Test
   # flags octet is the last of the 27 octet fixed header.
   def test_a_level_2_database_makes_level_2_lsps
     clock = ISIS::Runtime::ManualClock.new
-    scheduler = ISIS::Runtime::Scheduler.new(clock)
+    scheduler = ISIS::Runtime::Scheduler.new(clock, jitter: ISIS::Runtime::Jitter::NONE)
     db = ISIS::Database.new(level: 2, clock: clock)
     orig = ISIS::Originator.new(system_id: "0000.0000.000a", database: db, scheduler: scheduler,
                                 log: ISIS::Runtime::Log.new(clock: clock))
@@ -501,7 +501,7 @@ end
 class TestOriginatorAreaAddresses < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     TestLogs.heading(name)
     @log = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock))
     @l1 = ISIS::Database.new(level: 1, clock: @clock)
@@ -616,7 +616,7 @@ end
 class TestOriginatorLspNumbers < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     TestLogs.heading(name)
     @log = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock), tracer: TestLogs.tracer(@clock))
     @db = ISIS::Database.new(level: 1, clock: @clock, scheduler: @scheduler, log: @log)
@@ -734,7 +734,7 @@ end
 class TestOriginatorOverload < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     TestLogs.heading(name)
     @log = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock))
     @db = ISIS::Database.new(level: 1, clock: @clock)
@@ -819,7 +819,7 @@ class TestOriginatorIpv6 < Minitest::Test
     clock = ISIS::Runtime::ManualClock.new
     db = ISIS::Database.new(level: 1, clock: clock)
     orig = ISIS::Originator.new(system_id: "0000.0000.000a", database: db,
-                                scheduler: ISIS::Runtime::Scheduler.new(clock),
+                                scheduler: ISIS::Runtime::Scheduler.new(clock, jitter: ISIS::Runtime::Jitter::NONE),
                                 log: ISIS::Runtime::Log.new(clock: clock), protocols: %i[ipv4 ipv6],
                                 prefixes: [{ prefix: "192.0.2.1/32", metric: 1 }],
                                 ipv6_addresses: ["2001:db8::1"],
@@ -844,7 +844,7 @@ class TestOriginatorAreaPrefixes < Minitest::Test
 
   def originator(metric_style)
     clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(clock, jitter: ISIS::Runtime::Jitter::NONE)
     @db = ISIS::Database.new(level: 2, clock: clock)
     ISIS::Originator.new(system_id: "0000.0000.000a", database: @db, scheduler: @scheduler,
                          log: ISIS::Runtime::Log.new(clock: clock), is_type: 3, metric_style: metric_style,
@@ -879,7 +879,7 @@ end
 class TestOriginatorGenerationTiming < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     TestLogs.heading(name)
     @log = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock), tracer: TestLogs.tracer(@clock))
     @db = ISIS::Database.new(level: 1, clock: @clock, scheduler: @scheduler, log: @log)

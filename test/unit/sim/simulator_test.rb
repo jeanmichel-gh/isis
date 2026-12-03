@@ -20,7 +20,7 @@ class TestSimSimulator < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wires = Hash.new { |h, k| h[k] = ISIS::Link::SimulatedWire.new }
     TestLogs.heading(name)
     @log = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock), tracer: TestLogs.tracer(@clock))

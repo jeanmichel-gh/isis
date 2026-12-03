@@ -13,7 +13,7 @@ class TestDaemonHttp < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wires = Hash.new { |h, k| h[k] = ISIS::Link::SimulatedWire.new }
     @log = ISIS::Runtime::Log.new(clock: @clock)
     @dir = Dir.mktmpdir("isis-http")

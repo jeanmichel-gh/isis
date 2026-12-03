@@ -11,7 +11,7 @@ require_relative "../support/sim_host"
 class TestRouter < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wires = Hash.new { |h, k| h[k] = ISIS::Link::SimulatedWire.new }
     TestLogs.heading(name)
     @log = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock), tracer: TestLogs.tracer(@clock))
@@ -384,7 +384,7 @@ class TestRouterBfd < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wires = Hash.new { |h, k| h[k] = ISIS::Link::SimulatedWire.new }
     TestLogs.heading(name)
     @logs = {}

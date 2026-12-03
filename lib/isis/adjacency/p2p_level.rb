@@ -130,10 +130,10 @@ module ISIS
 
       private
 
-      # The PSNP timer, clause 7.3.15.4 b: every partialSNPInterval. The
-      # jitter clause 10.1 asks for is not applied yet.
+      # The PSNP timer, clause 7.3.15.4 b: every partialSNPInterval, "with
+      # jitter applied as described in 10.1".
       def start_psnp_timer
-        @psnp_timer = @scheduler.after(@partial_snp_interval) do
+        @psnp_timer = @scheduler.after(@scheduler.jittered(@partial_snp_interval)) do
           send_psnp
           start_psnp_timer
         end

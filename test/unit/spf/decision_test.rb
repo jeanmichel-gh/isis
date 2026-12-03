@@ -13,7 +13,7 @@ class TestDecisionP2p < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     TestLogs.heading(name)
     @nodes = { a: node(:a, "10.0.12.1", "192.0.2.1/32"), b: node(:b, "10.0.12.2", "192.0.2.2/32") }
@@ -181,7 +181,7 @@ class TestDecisionLan < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     TestLogs.heading(name)
     @nodes = IDS.keys.each_with_index.to_h { |w, i| [w, node(w, "10.0.1.#{i + 1}", "192.0.2.#{i + 1}/32")] }
@@ -280,7 +280,7 @@ class TestDecisionDefaultRoute < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @log = ISIS::Runtime::Log.new(clock: @clock)
   end
 
@@ -342,7 +342,7 @@ class TestDecisionIpv6 < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     TestLogs.heading(name)
     @nodes = { a: node(:a, 1), b: node(:b, 2) }
@@ -388,7 +388,7 @@ class TestDecisionAttachedFlag < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @log = ISIS::Runtime::Log.new(clock: @clock)
     @db = ISIS::Database.new(level: 2, clock: @clock)
     @flag = Flag.new(false)

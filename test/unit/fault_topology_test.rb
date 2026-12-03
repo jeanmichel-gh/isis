@@ -14,7 +14,7 @@ class TestFaultTopology < Minitest::Test
 
   def lsps_of(name)
     clock = ISIS::Runtime::ManualClock.new
-    scheduler = ISIS::Runtime::Scheduler.new(clock)
+    scheduler = ISIS::Runtime::Scheduler.new(clock, jitter: ISIS::Runtime::Jitter::NONE)
     log = ISIS::Runtime::Log.new(clock: clock, logger: TestLogs.logger(clock), tracer: TestLogs.tracer(clock))
     sim = ISIS::Sim::Simulator.new(ISIS::Sim::Topology.from_hash(ISIS::Fault.topology_file(name)),
                                    clock: clock, scheduler: scheduler, log: log, host: SimHost.new({}, {}))

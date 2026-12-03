@@ -168,10 +168,12 @@ module ISIS
       define_method(name) { |*args| only_level.public_send(name, *args) }
     end
 
-    # Send a hello now and every hello_interval after.
+    # Send a hello now and every hello_interval after, jittered as clause
+    # 10.1 asks of "all periodic timers, the expiration of which can cause
+    # the transmission of PDUs".
     def start
       send_hello
-      @hello_timer = @scheduler.after(@hello_interval) { start }
+      @hello_timer = @scheduler.after(@scheduler.jittered(@hello_interval)) { start }
       self
     end
 

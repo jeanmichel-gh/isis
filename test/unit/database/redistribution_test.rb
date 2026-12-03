@@ -29,7 +29,7 @@ class TestRedistribution < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @log = ISIS::Runtime::Log.new(clock: @clock)
     @source = Source.new([row("10.0.12.0/24", 2, scope: 253), row("198.18.7.0/24", 3), row("198.18.8.0/24", 4),
                           row("198.18.9.0/24", 4, type: 6), row("2001:db8:7::/64", 3),

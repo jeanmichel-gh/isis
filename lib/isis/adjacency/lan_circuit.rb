@@ -32,8 +32,7 @@ module ISIS
   # A DIS that resigns purges its pseudonode LSP, and one that takes over
   # purges its predecessor's (clause 7.2.3).
   #
-  # Not here yet: hello padding to maxsize (clause 8.4.1), and the jitter
-  # of clause 10.1 on the hello, PSNP and CSNP timers.
+  # Not here yet: hello padding to maxsize (clause 8.4.1).
   class LanCircuit
     include UpdateProcess
     include Bfd::Circuit
@@ -552,20 +551,21 @@ module ISIS
                       retain: Database::MAX_AGE)
     end
 
-    # The PSNP timer, clause 7.3.15.4 a: every partialSNPInterval, from a
-    # system that is not DIS. The jitter clause 10.1 asks for is not
-    # applied.
+    # The PSNP timer, clause 7.3.15.4 a: "every partialSNPInterval seconds
+    # ... with jitter applied as described in 10.1", from a system that is
+    # not DIS.
     def start_psnp_timer
-      @psnp_timer = @scheduler.after(@partial_snp_interval) do
+      @psnp_timer = @scheduler.after(@scheduler.jittered(@partial_snp_interval)) do
         send_psnp unless dis? || up_neighbors.empty?
         start_psnp_timer
       end
     end
 
     # The CSNP timer, clause 7.3.15.3 a: every completeSNPInterval, from the
-    # DIS. Without jitter.
+    # DIS, jittered as clause 10.1 asks of "all periodic timers, the
+    # expiration of which can cause the transmission of PDUs".
     def start_csnp_timer
-      @csnp_timer = @scheduler.after(@complete_snp_interval) do
+      @csnp_timer = @scheduler.after(@scheduler.jittered(@complete_snp_interval)) do
         send_csnp if dis?
         start_csnp_timer
       end
@@ -589,12 +589,17 @@ module ISIS
       up_changed("adjacency with #{neighbor.system_id_s} #{to}")
     end
 
-    # The hello timer, clause 8.4.3 a. Jitter (clause 10.1) is not applied.
+    # The hello timer, clause 8.4.3 a: iSISHelloTimer with jitter applied
+    # as described in 10.1. The DIS's dRISISHelloTimer is not jittered: "In
+    # this case jitter is not applied, since it would result in intervals
+    # of less than one second" (the clause's footnote). Each level's
+    # circuit has its own timer, "separately jittered".
     def periodic_hello
       @pending_hello&.cancel
       @pending_hello = nil
       send_hello
-      @hello_timer = @scheduler.after(current_hello_interval) { periodic_hello }
+      wait = dis? ? @dis_hello_interval : @scheduler.jittered(@hello_interval)
+      @hello_timer = @scheduler.after(wait) { periodic_hello }
     end
 
     # Clause 8.4.3 b: a hello whose contents would differ goes out now, or

@@ -18,7 +18,7 @@ class TestIsisP2pSim < Minitest::Test
 
   def test_comes_up_then_expires_with_the_reason
     out = sim
-    assert_includes out, "2026-01-01T00:00:03.000Z info  a adjacency with 0000.0000.000b initializing -> up"
+    assert_includes out, "2026-01-01T00:00:02.500Z info  a adjacency with 0000.0000.000b initializing -> up"
     assert_includes out, "a adjacency with 0000.0000.000b up -> down: holding time of 30 s expired"
     assert_includes out, "end: a is down, b is down"
     refute_includes out, "debug"

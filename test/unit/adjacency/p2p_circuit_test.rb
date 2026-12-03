@@ -13,7 +13,7 @@ class TestP2pCircuit < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     @lines = []
     @traces = []
@@ -407,7 +407,8 @@ class TestP2pCircuit < Minitest::Test
 
   def scenario(logger: nil, tracer: nil)
     clock = ISIS::Runtime::ManualClock.new
-    scheduler = ISIS::Runtime::Scheduler.new(clock)
+    # The same jitter in both runs (clause 10.1): the same seed.
+    scheduler = ISIS::Runtime::Scheduler.new(clock, jitter: ISIS::Runtime::Jitter.new(random: Random.new(10)))
     wire = ISIS::Link::SimulatedWire.new
     sent = []
     tap = ISIS::Link::SimulatedTransport.new(wire)
@@ -454,7 +455,7 @@ class TestP2pCircuitAuthentication < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     TestLogs.heading(name)
     @traces = []

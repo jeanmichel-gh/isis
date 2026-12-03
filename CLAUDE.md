@@ -247,7 +247,10 @@ Time and execution are two injected things, not one:
   lifetimes, retransmission intervals, SPF delays. Protocol code asks the
   clock for the time and never reads the system's.
 * **A scheduler** for callbacks. A timer is a scheduled callback, never a
-  sleep.
+  sleep. It holds the **jitter** of clause 10.1 (`Runtime::Jitter`), with
+  its random source injected like the clock: a seeded one makes a run
+  repeat, which pass-through equivalence needs, and `Jitter::NONE` gives
+  the exact intervals most unit tests count.
 * **Wall clock time is for logs only**, never for a protocol decision.
 
 Transports sit at the edge. A real transport over datalink-socket may
@@ -1825,8 +1828,6 @@ sent without traffic engineering, and no TE attribute is carried.
 
 **Left in the core**, found in the code's own comments:
 
-* Jitter on the hello, PSNP and CSNP timers, clause 10.1
-  (`adjacency/lan_circuit.rb`, `adjacency/p2p_level.rb`).
 * Hello padding: to maxsize on a LAN, clause 8.4.1
   (`adjacency/lan_circuit.rb`), and on the first point to point IIH,
   clause 8.2.3 c.
@@ -2333,9 +2334,10 @@ style, which routescope's simulated area panel reads; `neighbor.start` on
 a circuit already sending leaves it alone, where it used to start a
 second hello timer. routescope's IS-IS scenario conditions and its sim
 actions for isis4r-sim are built (routescope #35 and #36). The
-refresh timer is jittered (clause 10.1, 2026-12-03). Not yet in the update process: PSNP jitter. A database too large
+refresh, hello, PSNP and CSNP timers are jittered (clause 10.1,
+2026-12-03), all but the DIS's hello, as clause 8.4.3 a's footnote asks. A database too large
 for one CSNP or PSNP is sent as a set (2026-11-14). Not yet done in the hellos: the padding RFC 1142 clause
-8.2.3 c asks for on the first IIH, and hello timer jitter. The gem has not been
+8.2.3 c asks for on the first IIH. The gem has not been
 published. It is licensed as bgp4r is, GPLv3 or later, or the conditions in
 `LICENSE.txt`. Update this paragraph when that changes.
 

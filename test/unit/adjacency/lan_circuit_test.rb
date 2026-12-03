@@ -12,7 +12,7 @@ class TestLanCircuit < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     @circuits = {}
     TestLogs.heading(name)
@@ -232,7 +232,7 @@ class TestLanUpdate < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     @circuits = {}
     @originators = {}
@@ -426,8 +426,36 @@ class TestLanUpdate < Minitest::Test
     assert_equal before, sent(:a, ISIS::Pdu::Lsp).size
   end
 
-  # Clause 7.3.15.3 a: the DIS sends a CSNP every completeSNPInterval, and
-  # the other system sends none.
+  # Clause 10.1: "all periodic timers, the expiration of which can cause
+  # the transmission of PDUs, shall have jitter". A jitter taking a fifth
+  # off: the hello every 8 s, not 10, from the system that is not DIS; the
+  # DIS's every 2 s, unjittered, as clause 8.4.3 a's footnote has it ("In
+  # this case jitter is not applied, since it would result in intervals of
+  # less than one second"); the PSNP every 1.6 s, not 2 (7.3.15.4); the
+  # CSNP every 8 s, not 10 (7.3.15.3).
+  def test_the_periodic_timers_are_jittered_except_the_dis_hello
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ->(base) { base * 0.8 })
+    node(:a, hello_interval: 10, dis_hello_interval: 2)
+    node(:b, hello_interval: 10, dis_hello_interval: 2)
+    clock = @clock
+    psnps = []
+    csnps = []
+    @circuits[:a].define_singleton_method(:send_psnp) { |*| psnps << clock.now }
+    @circuits[:b].define_singleton_method(:send_csnp) { |*| csnps << clock.now }
+    start(:a, :b)
+    run_for(40)
+    hellos = ->(who) { sent(who, ISIS::Pdu::LanHello).map(&:first).select { |t| t > 20 } }
+    hellos.call(:a).each_cons(2) { |x, y| assert_in_delta 8, y - x, 0.01 }
+    hellos.call(:b).each_cons(2) { |x, y| assert_in_delta 2, y - x, 0.01 }
+    assert_operator hellos.call(:a).size, :>=, 2
+    psnps.select { |t| t > 20 }.each_cons(2) { |x, y| assert_in_delta 1.6, y - x, 0.01 }
+    assert_operator psnps.size, :>=, 5
+    csnps.select { |t| t > 20 }.each_cons(2) { |x, y| assert_in_delta 8, y - x, 0.01 }
+    assert_operator csnps.select { |t| t > 20 }.size, :>=, 2
+  end
+
+  # Clause 7.3.15.3 a: the DIS sends a CSNP every completeSNPInterval,
+  # jittered (10.1), so 7.5 to 10 s apart, and the other system sends none.
   def test_the_dis_sends_csnps
     node(:a)
     node(:b)
@@ -435,8 +463,8 @@ class TestLanUpdate < Minitest::Test
     start_at = @clock.now
     run_for(30)
     times = sent(:b, ISIS::Pdu::Csnp).map(&:first).select { |t| t > start_at }
-    assert_equal 3, times.size
-    times.each_cons(2) { |x, y| assert_in_delta 10, y - x, 0.3 }
+    assert_includes 3..4, times.size
+    times.each_cons(2) { |x, y| assert_includes 7.25..10.3, y - x }
     assert_empty sent(:a, ISIS::Pdu::Csnp)
   end
 
@@ -636,7 +664,7 @@ class TestLanTwoLevels < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     @circuits = {}
     TestLogs.heading(name)
