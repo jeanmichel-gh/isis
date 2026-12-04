@@ -84,12 +84,21 @@ class TestFrrSrv6 < Minitest::Test
   # finding.
   def test_isisd_reads_frrs_srv6
     start
+    # The route can come before FRR's hellos carry its link-local address
+    # (TLV 232), which FRR adds once the interface has one; isisd then
+    # gives the route its next hop's address. And FRR can send its End.X
+    # SIDs in a later LSP than its locator. So each is waited for, not
+    # read once: with LSPs flooded at once (docs/design/lsp-flooding.md,
+    # option 2) isisd often has the route first (2026-12-04).
     locator = -> { @lab.isisd("show.routes").find { _1["prefix"] == "fc00:0:2::/48" } }
-    assert @lab.wait_for(20) { locator.call }, "isisd routes to FRR's locator\n#{@lab.isisd('show.routes')}"
+    assert @lab.wait_for(20) { locator.call&.dig("next_hops", 0, "address") },
+           "isisd routes to FRR's locator through an address\n#{@lab.isisd('show.routes')}"
     r = locator.call
     assert_equal [true, 0, 10], r.values_at("locator", "algorithm", "metric")
     assert_match(/\Afe80:/, r["next_hops"].first["address"])
 
+    node = -> { @lab.isisd("show.srv6")["levels"]["1"]["nodes"].find { _1["system_id"] == "0000.0000.0002" } }
+    @lab.wait_for(20) { node.call&.fetch("end_x_sids", nil)&.any? }
     srv6 = @lab.isisd("show.srv6")
     frr = srv6["levels"]["1"]["nodes"].find { _1["system_id"] == "0000.0000.0002" }
     refute_nil frr, "show.srv6 lists FRR\n#{srv6}"
