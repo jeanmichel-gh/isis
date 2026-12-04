@@ -144,8 +144,9 @@ What it shows:
    code and not yet traced in a log, is flooding: on a
    point-to-point circuit a new LSP flagged while an earlier one awaits
    its acknowledgement (PSNPs every 2 s) waits out
-   minimumLSPTransmissionInterval, 5 s (`docs/design/lsp-flooding.md`:
-   option 1 is built, option 2 is not).
+   minimumLSPTransmissionInterval, 5 s (`docs/design/lsp-flooding.md`).
+   Option 2 is built since, and with it the micro-loop ends within a
+   few hundred ms: see "LSP flooding option 2, built" below.
 4. **The batch itself.** `test/bench/label_swap.rb` moves N label routes
    to a repair of two labels, as isisd's adapter sends them today (one
    message, one acknowledgement) and as one batch (acknowledgement on the
@@ -177,7 +178,8 @@ to 7.9 s after it. Build instead, each its own pull request:
    "Carrier loss, built" below.
 2. **LSP flooding option 2** (`docs/design/lsp-flooding.md`): a new LSP
    goes at once. That shortens every micro-loop here from seconds to an
-   SPF on the neighbour.
+   SPF on the neighbour. **Built** (#179): see "LSP flooding option 2,
+   built" below.
 3. **Then a local convergence delay** at the PLR: on the failure of a
    protected adjacency, switch to the repairs at once and install the
    post-convergence routes only after a delay, so the neighbours
@@ -245,6 +247,47 @@ interfaces never went down. The likely cause, not traced, is the raw
 socket above: in the loop between S and A each datagram crosses A's
 interfaces until its TTL runs out, and A's isisd parses every one. A
 filter on the socket (IS-IS frames only) is its own pull request.
+
+### LSP flooding option 2, built
+
+Recommendation 2, #179: on a point-to-point circuit a new LSP goes
+0.1 s after it is flagged, not after minimumLSPTransmissionInterval;
+and `Router#step` reads at most 256 frames from each interface before
+it runs the timers, so traffic on a link no longer holds back hellos,
+retransmissions or that 0.1 s (`docs/design/lsp-flooding.md`).
+
+Measured on ospflab, 2026-12-04, the same lab, five runs per set:
+#179 as merged (c705f9a) against master just before it (3fc5dfb, with
+carrier loss built), the two builds alternating set by set, each set
+started at a 1 and 5 minute load under 3 on 6 CPUs. All each run
+lost, in seconds, min to max, and the runs in which some other
+adjacency went down ("flaps"):
+
+| Failure | N | Before, IP lost | labelled lost | flaps | After, IP lost | labelled lost | flaps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| carrier | 0 | 11.10 to 21.02 | 11.36 to 21.18 | 5 of 5 | 0.10 to 0.26 | 0.12 to 0.32 | 0 |
+| hold | 0 | 9.81 to 13.73 | 9.81 to 13.73 | 0 | 9.33 to 9.93 | 9.32 to 9.93 | 0 |
+| bfd | 0 | 0.73 to 15.98 | 0.73 to 15.98 | 2 of 5 | 0.83 to 1.26 | 0.83 to 1.26 | 0 |
+| bfd-carrier | 0 | 0.01 to 8.83 | 0.05 to 8.90 | 0 | 0.10 to 0.17 | 0.19 to 0.44 | 0 |
+| bfd | 1000 | 0.92 to 1.11 | 0.94 to 1.11 | 0 | 0.95 to 1.27 | 0.94 to 1.27 | 0 |
+| bfd-carrier | 1000 | 0.00 to 21.69 | 0.29 to 21.81 | 2 of 5 | 0.12 to 0.27 | 0.30 to 0.43 | 0 |
+
+Before, 9 runs of 30 had another adjacency go down, and each of those
+lost 10 to 22 s; after, none of 30 did. These runs kept no logs. In
+an earlier run of master with `KEEP=1` (bfd-carrier, 2026-12-04), A
+logged nothing for 11.5 s after it stored S's new LSP, no SPF and no
+hello, until B and S expired it: the starvation `Router#step` now
+bounds, which is the likely cause of every flap here, not traced in
+each. Without a flap, before, a micro-loop still lasted up to 8.8 s,
+the 5 s wait above. After, on carrier loss everything is back within
+0.44 s, detection included. With BFD alone after is behind at the top,
+by 0.37 s with no extra prefixes and 0.16 s at 1000, which is more
+than the 0.1 s at S, and not traced.
+The hold time still costs what it did: the hold set is detection.
+
+So what is left on these failures is detection where carrier does not
+show it, and the micro-loop's few hundred ms; recommendation 3 is
+where that goes next.
 
 **Running it.** Root, iproute2, tc, the MPLS modules, and bfd4r and
 datalink-socket beside the checkout; on ospflab under

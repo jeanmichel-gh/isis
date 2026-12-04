@@ -361,8 +361,10 @@ traffic in seconds, min to max:
 With BFD alone the two are level, master up to 0.15 s ahead in its best
 runs, which is about the hold at S. With carrier loss #179 is ahead, and
 no run of it saw an adjacency flap elsewhere. The raw results are in
-`~/tilfa-2c-results-2026-12-04` on ospflab. The bench was not run again
-with the count of frames: ospflab's load was 50 to 70 from other work.
+`~/tilfa-2c-results-2026-12-04` on ospflab. With the count of frames,
+#179 as merged against master before it, the bench is in
+`docs/ti-lfa.md`, "LSP flooding option 2, built": no flaps in 30 runs
+against 9, and on carrier loss 0.44 s at most against 21.8.
 
 **ti_lfa_too_deep, CI run 47280240661, 2026-12-04.** At 44e8995 the hub F
 kept 10 and 14 of its 33 adjacencies where master settles. On ospflab
