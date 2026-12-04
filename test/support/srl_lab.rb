@@ -69,6 +69,13 @@ class SrlLab
     sh "ip link set #{@host_link} netns #{@isis_ns}"
     sh "ip -n #{@isis_ns} link set #{@host_link} name veth0"
     sh "ip -n #{@isis_ns} addr add 10.0.12.1/24 dev veth0"
+    # containerlab gives the host end an MTU of 9500, and isis4r pads its
+    # hellos to the link's MTU less the LLC header (clause 8.2.3 c), so
+    # 9497 octets; SR Linux's ethernet-1/1 keeps its default port MTU,
+    # below that, so it never hears them and no adjacency forms. That is
+    # what padding is for, but the mismatch is the lab's: 1500 is what the
+    # link carries both ways (measured 2026-12-04, SR Linux 26.3.1).
+    sh "ip -n #{@isis_ns} link set veth0 mtu 1500"
     sh "ip -n #{@isis_ns} link set lo up"
     sh "ip -n #{@isis_ns} link set veth0 up"
     configure_srl(hello_interval, hello_multiplier)
