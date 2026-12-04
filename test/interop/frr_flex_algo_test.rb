@@ -103,21 +103,31 @@ class TestFrrFlexAlgo < Minitest::Test
   # 4000. FRR 10.5.1 sends them twice, as legacy sub-TLVs and in an ASLA
   # with X whose user-defined mask is 0x10. FRR reads isisd's ASLA, X
   # alone: red, TE metric 100, delay 5000.
+  #
+  # Each side's first LSP can carry the link before all its attributes: in
+  # CI FRR's had the TE metric and delay without the admin group, and was
+  # read once (2026-12-03 and 12-04). So each side is read until it shows
+  # them all, then asserted, so a failure still shows what it held.
   def test_link_attributes_read_both_ways
     start
-    link = nil
-    assert @lab.wait_for(30) {
+    attributes = nil
+    @lab.wait_for(30) do
       node = @lab.isisd("show.topology", "level" => 1)["nodes"].find { _1["id"] == "#{FrrLab::FRR_ID}.00" }
       link = node && node["neighbors"].find { _1["id"] == "#{FrrLab::ISIS4R_ID}.00" }
-    }, "isisd's view of FRR's link\n#{probe}"
-    assert_equal [[1], 77, 4_000], [link["affinity"], link["te_metric"], link.dig("delay", "min")], probe
-    detail = nil
-    assert @lab.wait_for(30) {
+      attributes = link && [link["affinity"], link["te_metric"], link.dig("delay", "min")]
+      attributes == [[1], 77, 4_000]
+    end
+    refute_nil attributes, "isisd's view of FRR's link\n#{probe}"
+    assert_equal [[1], 77, 4_000], attributes, probe
+    wanted = ["Standard Applications: 0x10 Flex-Algo", "Ext Admin Group: 0x00000002", "Traffic Engineering Metric: 100",
+              "Normal Min/Max Link Delay: 5000 / 5000"]
+    asla = nil
+    @lab.wait_for(30) do
       detail = @lab.frr_database_detail(1).find { |id, _| id.start_with?("isisd.") || id.start_with?(FrrLab::ISIS4R_ID) }&.last
-      detail&.include?("Extended Reachability")
-    }, "FRR holds isisd's link\n#{probe}"
-    asla = detail[/Application Specific Link Attributes:\n((?:      .*\n)+)/, 1].to_s
-    ["Standard Applications: 0x10 Flex-Algo", "Ext Admin Group: 0x00000002", "Traffic Engineering Metric: 100",
-     "Normal Min/Max Link Delay: 5000 / 5000"].each { assert_includes asla, _1, probe }
+      asla = detail && detail[/Application Specific Link Attributes:\n((?:      .*\n)+)/, 1].to_s
+      asla && wanted.all? { asla.include?(_1) }
+    end
+    refute_nil asla, "FRR holds isisd's link\n#{probe}"
+    wanted.each { assert_includes asla, _1, probe }
   end
 end
