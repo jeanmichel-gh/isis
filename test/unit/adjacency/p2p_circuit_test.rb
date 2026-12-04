@@ -120,6 +120,42 @@ class TestP2pCircuit < Minitest::Test
     assert_includes last.message, "holding time of 30 s expired"
   end
 
+  # The link loses carrier at 7 s: A drops B then, reason carrier, not at
+  # 36 s when B's holding time would run out. While it has none, A takes
+  # no frame, so a hello still queued does not bring B back. Carrier back,
+  # a hello goes at once, and the three-way handshake runs again: Up on
+  # B's next hello, and on B at A's.
+  def test_carrier_loss_drops_the_adjacency_at_once
+    start_both
+    run_for(7)
+    assert @a.up?
+    @a.carrier_lost
+    refute @a.carrier?
+    refute @a.up?
+    assert_nil @a.neighbor
+    last = @log_a.events.select { |e| e.kind == :adjacency }.last
+    assert_equal [:carrier, :up, :down], [last.data[:reason], last.data[:from], last.data[:to]]
+    assert_includes last.message, "carrier lost on a-eth1"
+    assert_equal [false], @log_a.events.select { |e| e.kind == :carrier }.map { |e| e.data[:up] }
+    run_for(5)
+    assert_nil @a.neighbor, "a hello from B is not taken without carrier"
+    sent = @traces.count { |t| t[0] == :sent }
+    @a.carrier_restored
+    assert_equal sent + 1, @traces.count { |t| t[0] == :sent }, "a hello at once"
+    run_for(6.5)
+    assert @a.up?
+    assert @b.up?
+  end
+
+  # Told twice, it acts once.
+  def test_carrier_lost_twice_is_once
+    start_both
+    run_for(7)
+    @a.carrier_lost
+    assert_nil @a.carrier_lost
+    assert_equal 1, @log_a.events.count { |e| e.kind == :carrier }
+  end
+
   def test_no_area_in_common_forms_no_adjacency
     b = circuit(B_ID, "00:00:00:00:00:0b", @log_b, name: "b-eth1", areas: ["49.0002"])
     @a.start

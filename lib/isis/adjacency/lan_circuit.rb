@@ -134,6 +134,7 @@ module ISIS
       @data_link_blocksize = data_link_blocksize
       setup_bfd(bfd, bfd_interface, bfd_tlv)
       @neighbors = {} # LAN address as a String => Neighbor
+      @carrier = true
       @dis = nil      # nil, :self, or the Neighbor elected
       @electing = false
       @hello_timer = nil
@@ -188,6 +189,34 @@ module ISIS
 
     # Whether it is sending hellos: started and not stopped.
     def hellos? = !@hello_timer.nil?
+
+    # Whether the link can carry frames, as the host last said (Router#
+    # carrier_changed, from Link::Carrier). True until told otherwise.
+    def carrier? = @carrier
+
+    # The link lost carrier: every neighbour is gone now, not when its
+    # holding time runs out (8.4.1.5 is all a silent link can tell), and
+    # the election runs without them, so a DIS resigns and purges its
+    # pseudonode (7.2.3). Frames are ignored until carrier returns. Our
+    # reading, as FRR's isisd takes a circuit down on zebra's interface
+    # down. Returns the neighbours dropped.
+    def carrier_lost
+      return [] if @carrier == false
+
+      @carrier = false
+      @log.info("carrier lost", circuit: @name, kind: :carrier, up: false)
+      @neighbors.keys.each { |key| drop(key, :carrier, "carrier lost on #{@name}") }
+    end
+
+    # Carrier is back: a hello now, so the neighbours hear from this
+    # system without waiting for the timer (8.4.3 b's spacing applies).
+    def carrier_restored
+      return if @carrier
+
+      @carrier = true
+      @log.info("carrier back", circuit: @name, kind: :carrier, up: true)
+      hello_contents_changed if hellos?
+    end
 
     # For UpdateProcess: a broadcast circuit.
     def broadcast?
@@ -340,6 +369,8 @@ module ISIS
     end
 
     def receive_frame(frame)
+      return @log.debug("frame ignored: no carrier", circuit: @name) unless @carrier
+
       sdu = frame.sdu
       return @log.debug("not IS-IS LLC, ignored", circuit: @name) unless Link.isis_llc?(sdu)
 

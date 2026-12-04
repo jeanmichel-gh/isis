@@ -11,7 +11,8 @@ segment routing (`docs/isisd.md`), or set while it runs with
 `policy.ti_lfa`. When the link loses carrier the kernel takes the
 backups itself. Label routes, and a failure the link does not show
 (BFD, the hold timer), switch when isisd converges, as before; switching
-those sooner is the design's step 2c. Node protection falls back to the
+those sooner is the design's step 2c, measured in "Convergence" below,
+which recommends other work first. Node protection falls back to the
 link where nothing avoids the neighbour.
 
 ## In isisd
@@ -81,6 +82,186 @@ again when carrier is back. `rake interop` runs it.
 a triangle, a's backup to b leaves for c with `[20002]`, b's index in
 c's SRGB; in a square, `[20004, 22002]`, a node segment to d in c's
 SRGB, then b's index in d's.
+
+## Convergence, measured for step 2c
+
+Step 2c of the design is nexthop objects and a batched swap of label
+routes, for a failure carrier does not show, built only if it saves
+time over isisd's own convergence. Measured on ospflab, 2026-12-03,
+Linux 7.0, 6 CPUs at a load of 5 to 9 from other work, isis at
+67c93bb.
+
+**The lab.** `test/bench/ti_lfa_convergence.rb`: the fault catalog's
+`ti_lfa_pq_node` in network namespaces, isisd on every router, all
+forwarding, hellos every second held 10 s. S protects its link to F
+(`ti_lfa: link`); the repair to D is A then B's Node-SID. D advertises
+N more /32s with Prefix-SIDs. A host behind S sends UDP to D every
+millisecond, as IP and on S's label for D, and to D's last extra
+prefix both ways; D counts what arrives. Four failures of S-F, five
+runs each:
+
+- **carrier**: F's end goes down, S loses carrier.
+- **hold**: 100% loss both ways (netem), carrier up, the hold timer.
+- **bfd**: the same, with `bfd: true` and bfdd4r on S and F (300 ms x 3).
+- **bfd-carrier**: carrier loss, with BFD.
+
+What each run lost, all of it, in ms, min to max of five:
+
+| Failure | N | Detected | S rewritten after | IP lost | Labelled lost |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| carrier | 0 | 9221 to 9955 | 4 to 55 | 0 to 5, then 3302 to 4198 in 3 runs | 9749 to 13503 |
+| hold | 0 | 9390 to 9761 | 2 to 9 | 9391 to 9759 | 9391 to 9761 |
+| bfd | 0 | 639 to 906 | 4 to 19 | 654 to 2527 | 654 to 2527 |
+| bfd-carrier | 0 | 644 to 898 | 4 to 8 | 0 to 6, then 663 to 4686 in 3 runs | 818 to 5567 |
+| bfd | 1000 | 702 to 861 | 153 to 214 | 881 to 7917 | 916 to 7983 |
+| bfd-carrier | 1000 | 709 to 896 | 149 to 185 | 0 to 3, then 2226 to 3835 in 4 runs | 908 to 4814 |
+
+"Detected" is S's adjacency going Down in its log, from the failure.
+"S rewritten after" is from then to the last change in S's kernel
+(`ip monitor`): about 7 route changes at N = 0, 3007 IP and 1003 label
+routes at 1000. At N = 10000, two runs, not five: detected at 684 and
+823, S rewritten 2969 and 3432 later (30007 IP and 10003 label route
+changes), 4317 to 5014 lost. In the first lab S's isisd then missed its
+hellos to A while it installed, and the lab did not come back; the
+second ran ospflab out of memory, five isisd at about 200 MB each and
+the bench at 650 MB, since bounded. N = 10000 is not run again there.
+
+What it shows:
+
+1. **isisd rewrites its own routes fast.** 2 to 55 ms after detection
+   at N = 0, 149 to 214 ms at 1000, 3.0 and 3.4 s at 10000. Step 2c's batch
+   would replace only the label part of that.
+2. **Carrier loss is not detection.** isisd does not watch carrier (its
+   transport treats ENETDOWN as a silent link), so the adjacency waits
+   out the hold time. The kernel's IP backups switch in 0 to 6 ms;
+   labelled traffic is lost for the hold time, 9.7 to 13.5 s here.
+3. **The rest is a micro-loop, not S.** Once S converges it sends D's
+   traffic to A, its new next hop. A still reaches D through S (S-F-D
+   is 3, A-B-D 4), until A has S's new LSP and runs its SPF. Each loss
+   ends when A's route to D changes: 2264 lost and A changed at 2266, 2527
+   and 2528, 1255 and 1254 (bfd, N = 0). A lags S by up to 4.7 s, and in
+   one run at 1000 the loss reached 7.9 s. The likely cause, read in the
+   code and not yet traced in a log, is flooding: on a
+   point-to-point circuit a new LSP flagged while an earlier one awaits
+   its acknowledgement (PSNPs every 2 s) waits out
+   minimumLSPTransmissionInterval, 5 s (`docs/design/lsp-flooding.md`:
+   option 1 is built, option 2 is not).
+4. **The batch itself.** `test/bench/label_swap.rb` moves N label routes
+   to a repair of two labels, as isisd's adapter sends them today (one
+   message, one acknowledgement) and as one batch (acknowledgement on the
+   last only); and N IP routes, replaced one by one, against one nexthop
+   object deleted so each falls to its backup at metric 121. Five runs,
+   ms:
+
+   | N | Labels, one by one | Labels, batched | IP, one by one | IP, nexthop object deleted |
+   | ---: | ---: | ---: | ---: | ---: |
+   | 10 | 0.0 to 0.1 | 0.0 to 0.2 | 0.1 | 0.0 |
+   | 1000 | 3.7 to 8.5 | 0.6 to 0.8 | 13.4 to 17.7 | 0.1 |
+   | 10000 | 31.7 to 62.1 | 5.2 to 22.2 | 921 to 1715 | 0.9 to 1.1 |
+
+   The kernel's part is small for labels even one by one. Most of isisd's
+   150 ms at 1000 is its own work (SPF, the backups, building the
+   messages), and at 10000 it is dominated by the IP routes.
+
+**Recommendation: do not build step 2c as designed.** Swapping the
+label routes to their repairs at detection saves at most S's own
+rewrite, 2 to 55 ms on a small table and about 150 to 210 ms at 1000
+prefixes, while S still converges at once and the micro-loop costs 0.4
+to 7.9 s after it. Build instead, each its own pull request:
+
+1. **Carrier loss takes the adjacency down at once**, from the
+   transport's ENETDOWN or an rtnetlink link event. Labelled traffic on
+   carrier loss then waits for isisd's rewrite, 2 to 214 ms here, not
+   the hold time, with no new forwarding code; the micro-loop after it
+   stays until 2 and 3 are built. **Built**, from the link event: see
+   "Carrier loss, built" below.
+2. **LSP flooding option 2** (`docs/design/lsp-flooding.md`): a new LSP
+   goes at once. That shortens every micro-loop here from seconds to an
+   SPF on the neighbour.
+3. **Then a local convergence delay** at the PLR: on the failure of a
+   protected adjacency, switch to the repairs at once and install the
+   post-convergence routes only after a delay, so the neighbours
+   converge first (the design's decision 2; RFC 8333, not read here).
+   This is where 2c's pieces belong: for a failure carrier does not
+   show, the label routes, and the IP routes, must move to their repairs
+   at detection, and the batch and the nexthop object do that in under
+   a millisecond at 1000 routes. Built without the delay, they would
+   move traffic to the repair for the few ms before isisd converges
+   anyway, which these runs show is not where the loss is.
+4. **Batched netlink for isisd's own rewrite**, when tables of 10000
+   matter: one by one, the IP routes alone take 0.9 to 1.7 s there, and
+   isisd misses hellos while it installs.
+
+Found on the way: isisd's raw socket on each interface takes every
+frame (ETH_P_ALL, no filter), so each isisd on the path parsed the
+test's traffic. With 2000 datagrams a second, S's, F's and D's isisd
+used 20 to 27% of a CPU, against 2.6 to 4.5% with no traffic (10 s each).
+
+### Carrier loss, built
+
+Recommendation 1. isisd reads the kernel's link events (rtnetlink,
+RTNLGRP_LINK, `Link::Carrier`, pure Ruby beside `Forwarding::Netlink`),
+and `Router#step` reads them first each turn: an interface that stops
+running (IFF_RUNNING clear: carrier lost, or set down) takes its
+circuits' adjacencies Down at once with reason `carrier`
+(`P2pCircuit#carrier_lost`, `LanCircuit#carrier_lost`), and its frames
+are ignored until it runs again; carrier back, a hello goes at once and
+the handshake runs again.
+
+Not the transport's ENETDOWN: a raw socket's send fails with it only
+when this end is set down. With the far end down, this end shows
+NO-CARRIER and its sends succeed into nothing
+(`test/interop/kernel_carrier_test.rb`, Linux 7.0). The transport still
+answers a link that is down as a silent one; that was written so isisd
+did not stop on ENETDOWN, not to wait out the hold time.
+
+No delay before acting, to ride out a flap: the kernel's IP backups
+switch at once on carrier loss (`ignore_routes_with_linkdown`), so a
+delay in isisd would have its label routes disagree with the kernel's IP
+routes for that long. Whether a hold-down is wanted on flapping links is
+the owner's to decide; it would be a setting per interface, after this.
+
+Measured again on ospflab, 2026-12-04, the same lab and load as above,
+N = 0, five runs each:
+
+| Failure | Detected, before | after | S rewritten after | IP lost | Labelled lost, before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| carrier | 9221 to 9955 | 7 to 84 | 4 to 59 | 0 to 25, then 177 to 2635 | 9749 to 13503 | 238 to 2700 |
+| bfd-carrier | 644 to 898 | 22 to 122 | 4 to 5 | 0 to 10, then 6 to 2291 | 818 to 5567 | 49 to 2372 |
+| bfd-carrier, again | | 77 to 161 | 2 to 4 | 5107 to 8089 | | 5183 to 8233 |
+
+Each figure leaves out one run of the two bfd-carrier sets, below. On
+carrier loss the hold time is gone from the loss, and S's label route
+moves with its IP routes: what labelled traffic still loses is the
+micro-loop, ending when A's route to D changes (A moved at 259 to 2705
+ms; 746 to 8234 in the bfd-carrier sets). The second bfd-carrier set ran
+with the host busier, and its micro-loops were longer; that is
+recommendation 2's to shorten.
+
+**One run in each bfd-carrier set lost 15 to 16 s**: A's isisd sent no
+hello for about 10 s during the micro-loop, so B and then S expired A,
+and S's repair through A went with it. A had no carrier event; its
+interfaces never went down. The likely cause, not traced, is the raw
+socket above: in the loop between S and A each datagram crosses A's
+interfaces until its TTL runs out, and A's isisd parses every one. A
+filter on the socket (IS-IS frames only) is its own pull request.
+
+**Running it.** Root, iproute2, tc, the MPLS modules, and bfd4r and
+datalink-socket beside the checkout; on ospflab under
+`~/routescope/tools/vm-lock shared`:
+
+```sh
+sudo env "PATH=$PATH" RUBYLIB=$HOME/datalink-socket/lib:$HOME/bfd4r \
+  ruby -Ilib -Itest test/bench/ti_lfa_convergence.rb 0 5
+sudo env "PATH=$PATH" RUBYLIB=$HOME/datalink-socket/lib:$HOME/bfd4r \
+  ruby -Ilib -Itest test/bench/ti_lfa_convergence.rb 1000 5 bfd,bfd-carrier
+sudo env "PATH=$PATH" RUBYLIB=$HOME/datalink-socket/lib:$HOME/bfd4r \
+  ruby -Ilib test/bench/label_swap.rb 10,1000,10000 5
+```
+
+The first prints a JSON line per run, each flow's gaps as [ms after the
+failure, ms lost], then the summary; `KEEP=1` keeps the daemons' logs.
+Neither runs in the suite.
 
 ## The graph
 

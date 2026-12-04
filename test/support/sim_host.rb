@@ -29,6 +29,10 @@ class SimHost
 
   def link_local(name) = @link_locals.fetch(name) { ["fe80::#{@macs.fetch(name)[-2..]}"] }
 
+  # What tells the router a link lost carrier: none unless a test sets a
+  # Link::SimulatedCarrier.
+  attr_accessor :carrier
+
   def forwarding(level, interfaces:)
     @adapters[level] = SimAdapter.new(interfaces)
   end

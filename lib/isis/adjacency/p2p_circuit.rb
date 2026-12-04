@@ -122,6 +122,7 @@ module ISIS
       @protocols = protocols
       @neighbor = nil
       @hello_timer = nil
+      @carrier = true
       @metric = metric
       @hello_key = hello_key
       @hello_padding = HelloPadding.mode(hello_padding)
@@ -189,6 +190,35 @@ module ISIS
 
     # Whether it is sending hellos: started and not stopped.
     def hellos? = !@hello_timer.nil?
+
+    # Whether the link can carry frames, as the host last said (Router#
+    # carrier_changed, from Link::Carrier). True until told otherwise.
+    def carrier? = @carrier
+
+    # The link lost carrier: the neighbour is gone now, not when its
+    # holding time runs out. RFC 1142 8.2.5 times out a neighbour not heard
+    # from, which is all a silent link can tell; a link without carrier
+    # says more, and at once. Frames are ignored until carrier returns.
+    # Our reading, as FRR's isisd takes a circuit down on zebra's interface
+    # down. Returns the reason the neighbour went, or nil with none.
+    def carrier_lost
+      return if @carrier == false
+
+      @carrier = false
+      @log.info("carrier lost", circuit: @name, kind: :carrier, up: false)
+      drop_neighbor(:carrier, "carrier lost on #{@name}") if @neighbor
+    end
+
+    # Carrier is back: a hello now, so the neighbour hears from this
+    # system without waiting for the timer, and the three-way handshake
+    # starts again from Down (RFC 5303 3.2).
+    def carrier_restored
+      return if @carrier
+
+      @carrier = true
+      @log.info("carrier back", circuit: @name, kind: :carrier, up: true)
+      send_hello if hellos?
+    end
 
     # This system's three-way state for the circuit: :down with no
     # neighbour. RFC 5303 section 3.2 reports Down when there is none.
@@ -274,6 +304,8 @@ module ISIS
     end
 
     def receive_frame(frame)
+      return @log.debug("frame ignored: no carrier", circuit: @name) unless @carrier
+
       sdu = frame.sdu
       return @log.debug("not IS-IS LLC, ignored", circuit: @name) unless Link.isis_llc?(sdu)
 

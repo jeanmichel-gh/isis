@@ -106,6 +106,28 @@ class TestLanCircuit < Minitest::Test
     assert_equal [%i[down initializing], %i[initializing up]], transitions
   end
 
+  # Carrier lost: a drops b at once, reason carrier, and the election
+  # runs without it, so a, the DIS, resigns. Back, a's hello goes out and
+  # both are Up again within a hello interval.
+  def test_carrier_loss_drops_every_neighbour_at_once
+    circuit(:a, priority: 100)
+    circuit(:b)
+    start(:a, :b)
+    run_for(7)
+    assert @circuits[:a].dis?
+    dropped = @circuits[:a].carrier_lost
+    assert_equal ["00:00:00:00:00:0b"], dropped
+    assert_empty @circuits[:a].neighbors
+    refute @circuits[:a].dis?
+    last = @circuits[:a].log.events.select { |e| e.kind == :adjacency }.last
+    assert_equal %i[carrier down], [last.data[:reason], last.data[:to]]
+    run_for(2)
+    assert_empty @circuits[:a].neighbors, "a hello from b is not taken without carrier"
+    @circuits[:a].carrier_restored
+    run_for(3.5)
+    assert_equal({ "0000.0000.000b" => :up }, states(@circuits[:a]))
+  end
+
   # Clause 8.4.1: the hello lists the LAN addresses of its neighbours in
   # TLV 6, Initialising or Up: 06 06 00000000000b.
   def test_the_hello_lists_neighbours
