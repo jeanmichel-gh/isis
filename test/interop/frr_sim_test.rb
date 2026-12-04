@@ -89,12 +89,15 @@ class TestFrrSim < Minitest::Test
     sim("link.metric", "link" => "s1--r1c1", "metric" => 40)
     assert_eventually("FRR did not follow the metric to 80") { frr_metric("10.200.0.6/32") == 80 }
     sim("link.metric", "link" => "s1--r1c1", "metric" => 10)
+    # The metric back first: in CI FRR lost r2c3 with the cut below while
+    # it still had r1c1 at 40, and r1c1 was read once (2026-12-04).
+    assert_eventually("FRR did not follow the metric back to 50") { frr_metric("10.200.0.6/32") == 50 }
 
     # Every way from r1c1 into the rest of the grid goes down.
     sim("link.down", "link" => "r1c1--r1c2")
     sim("link.down", "link" => "r1c1--r2c1")
     assert_eventually("FRR still reaches r2c3 with r1c1 cut off") { frr_metric("10.200.0.6/32").nil? }
-    assert_equal 20, frr_metric("10.200.0.1/32")
+    assert_eventually("FRR does not reach r1c1 at 20 through the simulator") { frr_metric("10.200.0.1/32") == 20 }
     sim("link.up", "link" => "r1c1--r1c2")
     sim("link.up", "link" => "r1c1--r2c1")
     assert_eventually("FRR did not come back to 50") { frr_metric("10.200.0.6/32") == 50 }
