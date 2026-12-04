@@ -29,8 +29,8 @@ require_relative "../support/fake_bfd"
 # as bfdd4r would. Each runs SRv6 too, with a locator of its own, so
 # Spf::Srv6 and the locators crossing levels go through the controls.
 # The script brings it up, overloads C, cuts the
-# point to point link, BFD telling the failure, and restores it, and
-# silences D, the DIS.
+# point to point link, BFD telling A of the failure and carrier telling
+# B, and restores it, and silences D, the DIS.
 class TestPassThroughEquivalence < Minitest::Test
   IDS = { a: "0000.0000.000a", b: "0000.0000.000b", c: "0000.0000.000c", d: "0000.0000.000d" }.freeze
   STEP = 0.5
@@ -211,9 +211,11 @@ class TestPassThroughEquivalence < Minitest::Test
       @systems[:c][:orig].overload = true
       run_for(15)
       @ab.detach(@a_transport)
+      @systems[:b][:circuits].first.carrier_lost
       @fakes.each { |f| f.tell_all(:down) }
       run_for(15)
       @ab.attach(@a_transport)
+      @systems[:b][:circuits].first.carrier_restored
       run_for(3)
       @fakes.each { |f| f.tell_all(:up) }
       run_for(17)
@@ -300,12 +302,14 @@ class TestPassThroughEquivalence < Minitest::Test
   # networks could not pass.
   def test_the_scenario_routes_and_changes
     # BFD held A and B's adjacency until its sessions were Up, and took it
-    # down when the link was cut.
+    # down at A when the link was cut; carrier took it down at B.
     ab = @plain.states.map { |st| st[:a][:circuits].first }
     assert_includes ab, ["a-p2p", :initializing, :initializing, "waiting"]
     assert_includes ab, ["a-p2p", :up, :up, "up"]
     reasons = @plain.systems[:a][:log].events.select { |e| e.kind == :adjacency }.map { |e| e.data[:reason] }
     assert_includes reasons, :bfd
+    b_reasons = @plain.systems[:b][:log].events.select { |e| e.kind == :adjacency }.map { |e| e.data[:reason] }
+    assert_includes b_reasons, :carrier
     ops = @plain.operations.transform_values(&:first)
     assert(ops[:a].any? { |o| o.start_with?("install 192.0.2.4/32") }, ops[:a].inspect)
     assert(ops[:a].any? { |o| o.start_with?("withdraw 192.0.2.4/32") }, ops[:a].inspect)

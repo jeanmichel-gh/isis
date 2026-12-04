@@ -12,8 +12,11 @@ module ISIS
     # An interface that goes down is a link that carries nothing, not a
     # failure of the program: the system calls fail with ENETDOWN or
     # ENXIO, and both directions then answer as a silent link would. A
-    # frame sent is lost and receive answers nil, so the adjacency goes
-    # down when its holding timer expires, as for any silent neighbour.
+    # frame sent is lost and receive answers nil. That was written so an
+    # interface going down no longer stopped isis4r (2026-11-01), not to
+    # time the adjacency out: what takes it down at once is Link::Carrier,
+    # the kernel's link events, since ENETDOWN comes only when this end is
+    # administratively down, and not when the far end loses carrier.
     # +errors+ counts what was absorbed, by Errno class name.
     class SocketTransport
       # What a link that is down, or gone, answers.

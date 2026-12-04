@@ -120,8 +120,9 @@ lib/isis/subtlv/           sub-TLVs, grouped by the TLV that carries them,
                            since the same number means different things
                            under different parents
 lib/isis/link/             getting bytes on and off a link: LLC framing,
-                           and the transports, real over datalink-socket
-                           and simulated for tests
+                           the transports, real over datalink-socket
+                           and simulated for tests, and carrier, from
+                           the kernel's link events
 lib/isis/runtime/          the injected monotonic clock and the scheduler
 lib/isis/adjacency/        hello generation and the adjacency state machines
 lib/isis/database/         the per level LSP databases and flooding
@@ -2433,7 +2434,12 @@ daemon (`test/interop/kernel_backup_test.rb`). Step 2c, the switch on a
 failure carrier does not show, measured 2026-12-03 (`docs/ti-lfa.md`,
 "Convergence"): isisd rewrites its routes 2 to 214 ms after detection,
 and the loss is in the hold time on carrier loss and in micro-loops
-after; not built, pending the owner's decision. Step 3:
+after; not built, pending the owner's decision. Its first
+recommendation is built: carrier loss takes an adjacency Down at once,
+from the kernel's link events (`Link::Carrier`), and labelled traffic
+on carrier loss lost 238 to 2700 ms, the micro-loop after, where it
+lost 9749 to 13503 (2026-12-04, `docs/ti-lfa.md`, "Carrier loss,
+built"). Step 3:
 `ti_lfa: node`, node protection with link fallback. Step 5b:
 `policy.ti_lfa`, the mode changed while isisd runs.
 Step 6e3 (#133, s1's wait for eth1 in #149):

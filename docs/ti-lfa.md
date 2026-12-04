@@ -173,7 +173,8 @@ to 7.9 s after it. Build instead, each its own pull request:
    transport's ENETDOWN or an rtnetlink link event. Labelled traffic on
    carrier loss then waits for isisd's rewrite, 2 to 214 ms here, not
    the hold time, with no new forwarding code; the micro-loop after it
-   stays until 2 and 3 are built.
+   stays until 2 and 3 are built. **Built**, from the link event: see
+   "Carrier loss, built" below.
 2. **LSP flooding option 2** (`docs/design/lsp-flooding.md`): a new LSP
    goes at once. That shortens every micro-loop here from seconds to an
    SPF on the neighbour.
@@ -195,6 +196,55 @@ Found on the way: isisd's raw socket on each interface takes every
 frame (ETH_P_ALL, no filter), so each isisd on the path parsed the
 test's traffic. With 2000 datagrams a second, S's, F's and D's isisd
 used 20 to 27% of a CPU, against 2.6 to 4.5% with no traffic (10 s each).
+
+### Carrier loss, built
+
+Recommendation 1. isisd reads the kernel's link events (rtnetlink,
+RTNLGRP_LINK, `Link::Carrier`, pure Ruby beside `Forwarding::Netlink`),
+and `Router#step` reads them first each turn: an interface that stops
+running (IFF_RUNNING clear: carrier lost, or set down) takes its
+circuits' adjacencies Down at once with reason `carrier`
+(`P2pCircuit#carrier_lost`, `LanCircuit#carrier_lost`), and its frames
+are ignored until it runs again; carrier back, a hello goes at once and
+the handshake runs again.
+
+Not the transport's ENETDOWN: a raw socket's send fails with it only
+when this end is set down. With the far end down, this end shows
+NO-CARRIER and its sends succeed into nothing
+(`test/interop/kernel_carrier_test.rb`, Linux 7.0). The transport still
+answers a link that is down as a silent one; that was written so isisd
+did not stop on ENETDOWN, not to wait out the hold time.
+
+No delay before acting, to ride out a flap: the kernel's IP backups
+switch at once on carrier loss (`ignore_routes_with_linkdown`), so a
+delay in isisd would have its label routes disagree with the kernel's IP
+routes for that long. Whether a hold-down is wanted on flapping links is
+the owner's to decide; it would be a setting per interface, after this.
+
+Measured again on ospflab, 2026-12-04, the same lab and load as above,
+N = 0, five runs each:
+
+| Failure | Detected, before | after | S rewritten after | IP lost | Labelled lost, before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| carrier | 9221 to 9955 | 7 to 84 | 4 to 59 | 0 to 25, then 177 to 2635 | 9749 to 13503 | 238 to 2700 |
+| bfd-carrier | 644 to 898 | 22 to 122 | 4 to 5 | 0 to 10, then 6 to 2291 | 818 to 5567 | 49 to 2372 |
+| bfd-carrier, again | | 77 to 161 | 2 to 4 | 5107 to 8089 | | 5183 to 8233 |
+
+Each figure leaves out one run of the two bfd-carrier sets, below. On
+carrier loss the hold time is gone from the loss, and S's label route
+moves with its IP routes: what labelled traffic still loses is the
+micro-loop, ending when A's route to D changes (A moved at 259 to 2705
+ms; 746 to 8234 in the bfd-carrier sets). The second bfd-carrier set ran
+with the host busier, and its micro-loops were longer; that is
+recommendation 2's to shorten.
+
+**One run in each bfd-carrier set lost 15 to 16 s**: A's isisd sent no
+hello for about 10 s during the micro-loop, so B and then S expired A,
+and S's repair through A went with it. A had no carrier event; its
+interfaces never went down. The likely cause, not traced, is the raw
+socket above: in the loop between S and A each datagram crosses A's
+interfaces until its TTL runs out, and A's isisd parses every one. A
+filter on the socket (IS-IS frames only) is its own pull request.
 
 **Running it.** Root, iproute2, tc, the MPLS modules, and bfd4r and
 datalink-socket beside the checkout; on ospflab under

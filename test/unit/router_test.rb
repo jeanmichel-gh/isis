@@ -366,6 +366,39 @@ class TestRouter < Minitest::Test
     assert_equal a.databases[1][a_lsp].sequence, held.sequence
   end
 
+  # The host says the link lost carrier (Link::Carrier on Linux): the
+  # adjacency goes on the next turn, not at its holding time, 3 s here,
+  # and B's route with it; carrier back, it comes Up again.
+  def test_carrier_loss_takes_the_adjacency_down_on_the_next_turn
+    a, b = pair
+    carrier = ISIS::Link::SimulatedCarrier.new
+    @routers.first.last.carrier = carrier
+    [a, b].each(&:start)
+    run_for(10)
+    circuit = a.interfaces.first.circuits[1]
+    assert circuit.up?
+    carrier.set("ab", false)
+    a.step(wait: 0)
+    refute circuit.up?
+    assert_equal :carrier, @log.events.select { |e| e.kind == :adjacency }.last.data[:reason]
+    run_for(1)
+    assert_nil a.decisions[1].routes.values.find { |r| r.prefix.to_s == "192.0.2.11/32" }
+    carrier.set("ab", true)
+    run_for(4)
+    assert circuit.up?
+    refute_nil a.decisions[1].routes.values.find { |r| r.prefix.to_s == "192.0.2.11/32" }
+  end
+
+  # An interface without carrier when the router starts is told so.
+  def test_no_carrier_at_start
+    a, = pair
+    carrier = ISIS::Link::SimulatedCarrier.new
+    carrier.set("ab", false)
+    @routers.first.last.carrier = carrier
+    a.start
+    refute a.interfaces.first.circuits[1].carrier?
+  end
+
   def test_stop_stops_the_circuits
     a, b = pair
     [a, b].each(&:start)
