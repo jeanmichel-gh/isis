@@ -284,15 +284,23 @@ class TestFrrTwoRouters < Minitest::Test
   # With isis4r overloaded, FRR takes the expensive link, 50 + 10, and
   # still reaches isis4r's own prefix, which 7.2.8.1 lets it use. FRR shows
   # the bit as the OL column of isis4r's LSP.
+  #
+  # The route at 60 is also what FRR has before it knows isis4r at all,
+  # so it is checked last: first isis4r's LSP with the bit, then isis4r's
+  # prefix through it, which needs the link in both LSPs. Read in the
+  # other order, the database could be read before isis4r's LSP arrived
+  # (CI, #181, 2026-12-04).
   def test_frr_does_not_route_through_an_overloaded_isis4r
     triangle(overload: true)
-    assert_eventually("the first FRR does not take its own link to the far loopback", 60) do
-      @lab.frr_isis_routes[FRR2_LOOPBACK] == { "metric" => 60, "interface" => "veth1", "next_hop" => "10.0.23.3" }
+    overloaded = /^#{Regexp.escape(own(FrrLab::ISIS4R_ID))}\s+\d+\s+0x\h+\s+0x\h+\s+\d+\s+0\/0\/1/
+    assert_eventually("the first FRR does not hold isis4r's LSP with the overload bit", 60) do
+      @lab.vtysh("show isis database").match?(overloaded)
     end
-    assert_match(/^#{Regexp.escape(own(FrrLab::ISIS4R_ID))}\s+\d+\s+0x\h+\s+0x\h+\s+\d+\s+0\/0\/1/,
-                 @lab.vtysh("show isis database"), @lab.report)
     assert_eventually("the first FRR does not reach isis4r's own prefix", 30) do
       @lab.frr_isis_routes.dig("192.0.2.1/32", "next_hop") == "10.0.12.1"
+    end
+    assert_eventually("the first FRR does not take its own link to the far loopback", 30) do
+      @lab.frr_isis_routes[FRR2_LOOPBACK] == { "metric" => 60, "interface" => "veth1", "next_hop" => "10.0.23.3" }
     end
   end
 
