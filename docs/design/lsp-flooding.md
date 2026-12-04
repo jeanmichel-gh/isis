@@ -257,7 +257,12 @@ and part of that was this hold, at each hop.
   LSP on the circuit, with its sequence and whether it was a purge;
   `clear_srm` forgets it. A new version, or a purge of a sequence
   already sent, is due at once. The same version flagged again, as a
-  CSNP that crossed it does, waits for the tick.
+  CSNP that crossed it does, waits for the tick. So does one the
+  neighbour dropped because its side of the adjacency was not yet Up
+  (7.3.15.1 a): found 2026-12-04 in `frr_ti_lfa_test`'s pq_node, B
+  without D's LSP for about 4 s. The cure is in the hellos, not here:
+  `P2pCircuit` sends a hello as soon as it comes Up, so the neighbour
+  is Up before the LSPs, 0.1 s later, arrive.
 - The tick is one timer per circuit, set while anything is flagged; it
   still stops when nothing is (option 1). As first built it ran every
   `lsp_transmission_interval`, so a retransmission came 5 to 10 s after
