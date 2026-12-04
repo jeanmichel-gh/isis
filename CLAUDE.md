@@ -1880,10 +1880,15 @@ second change made while the first is unacknowledged reaches the far
 end in 0.19 s, where it took 3.95 s. The hold first made TI-LFA's bench
 worse, because `Router#step` read frames until none was waiting, and a
 link carrying traffic always has one, so no timer ran while the traffic
-lasted. Each interface now reads for at most its share of the turn's
-wait. Measured on ospflab, 5 runs a set: with BFD alone, about level
+lasted. Each interface is now read for at most
+`Router::FRAMES_PER_TURN` frames a turn. Measured on ospflab, 5 runs a
+set, with an earlier version of that bound: with BFD alone, about level
 with master; with BFD and carrier loss at 1000 prefixes, 0.12 to 0.19 s
-lost against master's 0.56 to 17.8 (`docs/design/lsp-flooding.md`).
+lost against master's 0.56 to 17.8. And ti_lfa_too_deep's 33-neighbour
+hub, in CI, needed two more: one sealed copy of an LSP per second of
+lifetime for every circuit (`Pdu::Lsp#seal`, `#with_lifetime`), and a
+window, `UpdateProcess::FLOOD_WINDOW`, of 4 unacknowledged LSPs a circuit
+may have for a new one to go at once (`docs/design/lsp-flooding.md`).
 
 **Left around it:**
 

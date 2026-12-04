@@ -334,14 +334,21 @@ traffic. On master `set_srm` started a timer due at once, which ran on the
 next turn, before the traffic reached toA; but master's hellos and
 retransmissions starve the same way, which is why it flaps too.
 
-So `Router#step` now gives each interface at most its share of the wait
-(0.05 s in isisd) to read frames, then lets the timers run.
+So `Router#step` now reads each interface for at most
+`Router::FRAMES_PER_TURN`, 256 frames, then the next, then lets the timers
+run. As first built it gave each interface a share of the wait instead,
+0.05 s over the interfaces; on ti_lfa_too_deep's hub, 34 interfaces, that
+was 1.5 ms each, less than an LSP takes to read, and every turn also
+polls each empty interface for about a millisecond, so F read the same
+frames in many more turns and lost its adjacencies (below). A count of
+frames binds only under a stream of traffic.
 `test_traffic_on_a_link_does_not_hold_the_timers_back` in
 `test/unit/router_test.rb` holds it: an IPv4 frame every millisecond for
 3 s on A's link, and A's new LSP must reach B within 0.5 s. Without the
 fix B does not get it until the traffic stops.
 
-Measured again on ospflab with the bench, 2026-12-04, load 1.6 to 4.9 on
+Measured again on ospflab with the bench, with the share of the wait,
+2026-12-04, load 1.6 to 4.9 on
 6 CPUs, each build 5 runs per set, the two builds minutes apart; lost
 traffic in seconds, min to max:
 
@@ -354,7 +361,45 @@ traffic in seconds, min to max:
 With BFD alone the two are level, master up to 0.15 s ahead in its best
 runs, which is about the hold at S. With carrier loss #179 is ahead, and
 no run of it saw an adjacency flap elsewhere. The raw results are in
-`~/tilfa-2c-results-2026-12-04` on ospflab.
+`~/tilfa-2c-results-2026-12-04` on ospflab. The bench was not run again
+with the count of frames: ospflab's load was 50 to 70 from other work.
+
+**ti_lfa_too_deep, CI run 47280240661, 2026-12-04.** At 44e8995 the hub F
+kept 10 and 14 of its 33 adjacencies where master settles. On ospflab
+master settled in 28 to 40 s, six runs out of six, and the branch took
+150 to 470 s or failed. Two causes, found by capturing F's links and
+sampling its stack (isisd's SIGUSR1):
+
+- The share of the wait in `Router#step`, above. With master's
+  `Router#step` and the two changes below, the test settled in 22 and
+  29 s, at load 19 to 23.
+- Sending each new version at once on every circuit. In its first 50 s F
+  sent about 4400 LSPs, against master's 1410, the same version up to
+  seven times on one circuit, and made 20 versions of its own LSP
+  against 3: acknowledgements came late, LSPs went again, hellos were
+  missed, adjacencies flapped, and each flap made new versions. Most of
+  F's stack samples were in `outgoing` and `transmit`, encoding one LSP
+  once per circuit, five times over for each.
+
+So two changes in the update process:
+
+- **One sealed copy per LSP and second of lifetime.** `outgoing` keeps
+  on the entry a copy encoded once (`Pdu::Lsp#seal`), which every circuit
+  sends within that second, and ages it by writing the lifetime into its
+  octets (`Pdu::Lsp#with_lifetime`), which neither the checksum nor an
+  RFC 5304 digest covers.
+- **A window of unacknowledged LSPs.** A circuit sends a new version
+  after the hold only while fewer than `UpdateProcess::FLOOD_WINDOW`, 4,
+  of its LSPs await acknowledgement; otherwise it waits for the
+  retransmission tick, as before option 2, and an acknowledgement that
+  makes room starts the hold. With it, F sent about 1730 LSPs in 50 s. A
+  1 s spacing between early sends was tried first and did not help. The
+  window is our choice; RFC 9681 bounds unacknowledged LSPs for the same
+  reason, and its values are not read here.
+
+The machine's load from other sessions went from 13 to 71 during these
+runs, and at 61 and 71 the branch and master's `Router#step` both failed,
+so CI's runners decide.
 
 ## Work for option 2, as it was written
 
