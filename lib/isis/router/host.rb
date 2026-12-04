@@ -23,7 +23,7 @@ module ISIS
       def link(name)
         socket = Datalink::Socket.new(name, recv_timeout: 0.01).open
         @sockets << socket
-        { transport: Link::SocketTransport.new(socket), snpa: mac(name), link_local: link_local(name) }
+        { transport: Link::SocketTransport.new(socket), snpa: mac(name), link_local: link_local(name), mtu: mtu(name) }
       end
 
       # Level 1 at priority 21 and Level 2 at 22, so a prefix both reach
@@ -116,6 +116,13 @@ module ISIS
       end
 
       def mac(name) = File.read(File.join(@sysfs, name, "address")).strip
+
+      # The interface's MTU from sysfs, or nil when sysfs has none.
+      def mtu(name)
+        Integer(File.read(File.join(@sysfs, name, "mtu")).strip)
+      rescue Errno::ENOENT
+        nil
+      end
 
       # The host's global IPv6 addresses, on any interface: scope 0 in
       # if_inet6.

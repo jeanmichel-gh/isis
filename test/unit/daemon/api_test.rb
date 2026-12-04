@@ -9,7 +9,7 @@ require "tmpdir"
 class TestDaemonApi < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @log = ISIS::Runtime::Log.new(clock: @clock)
     wires = Hash.new { |h, k| h[k] = ISIS::Link::SimulatedWire.new }
     @router = ISIS::Router.new({ system_id: "0000.0000.000a", hostname: "a", level: "1-2", area_key: "secret",

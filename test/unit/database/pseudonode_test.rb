@@ -34,7 +34,7 @@ class TestPseudonode < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     TestLogs.heading(name)
     @log = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock), tracer: TestLogs.tracer(@clock))
     @database = ISIS::Database.new(level: 1, clock: @clock)

@@ -5,7 +5,7 @@ require_relative "../../test_helper"
 class TestScheduler < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @sched = ISIS::Runtime::Scheduler.new(@clock)
+    @sched = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @log = []
   end
 

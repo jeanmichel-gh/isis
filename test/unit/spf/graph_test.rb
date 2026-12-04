@@ -13,7 +13,7 @@ require_relative "../../support/sim_host"
 class TestSpfGraph < Minitest::Test
   def setup
     clock = ISIS::Runtime::ManualClock.new
-    scheduler = ISIS::Runtime::Scheduler.new(clock)
+    scheduler = ISIS::Runtime::Scheduler.new(clock, jitter: ISIS::Runtime::Jitter::NONE)
     wires = Hash.new { |h, k| h[k] = ISIS::Link::SimulatedWire.new }
     topo = ISIS::Sim::Topology.from_hash(
       { "simulator" => { "system_id" => "0000.0000.0009", "hostname" => "s1", "areas" => ["49.0001"], "level" => 1,

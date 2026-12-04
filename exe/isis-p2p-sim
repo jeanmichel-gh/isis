@@ -16,7 +16,7 @@ $LOAD_PATH.unshift File.expand_path("../../datalink-socket/lib", __dir__)
 require "optparse"
 require "isis4r"
 
-opts = { log: "-", debug: false, seconds: 50.0, silence_at: 10.0, hello_interval: 3, multiplier: 10 }
+opts = { log: "-", debug: false, seconds: 50.0, silence_at: 10.0, hello_interval: 3, multiplier: 10, seed: 1 }
 OptionParser.new do |o|
   o.banner = "usage: isis-p2p-sim [options]"
   o.on("-l", "--log FILE", "log and trace to FILE, - for standard output (default)") { |v| opts[:log] = v }
@@ -25,11 +25,14 @@ OptionParser.new do |o|
   o.on("--silence-at T", Float, "simulated second at which b stops, or -1 never (default 10)") { |v| opts[:silence_at] = v }
   o.on("--hello-interval N", Integer, "hello interval in seconds (default 3)") { |v| opts[:hello_interval] = v }
   o.on("--multiplier N", Integer, "holding time is interval times this (default 10)") { |v| opts[:multiplier] = v }
+  o.on("--seed N", Integer, "seed of the hello timers' jitter, RFC 1142 clause 10.1 (default 1)") { |v| opts[:seed] = v }
 end.parse!
 
 out = opts[:log] == "-" ? $stdout : File.open(opts[:log], "a").tap { |f| f.sync = true }
 clock = ISIS::Runtime::ManualClock.new
-scheduler = ISIS::Runtime::Scheduler.new(clock)
+# Jittered hellos (clause 10.1), from a seed, so a run prints the same
+# lines every time.
+scheduler = ISIS::Runtime::Scheduler.new(clock, jitter: ISIS::Runtime::Jitter.new(random: Random.new(opts[:seed])))
 wire = ISIS::Link::SimulatedWire.new
 
 circuits = [["a", "0000.0000.000a", "00:00:00:00:00:0a"], ["b", "0000.0000.000b", "00:00:00:00:00:0b"]].map do |name, id, mac|

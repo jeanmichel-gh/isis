@@ -102,7 +102,8 @@ module ISIS
                    hello_key: nil, area_key: nil, levels: nil,
                    partial_snp_interval: PARTIAL_SNP_INTERVAL,
                    lsp_transmission_interval: MINIMUM_LSP_TRANSMISSION_INTERVAL,
-                   bfd: nil, bfd_interface: nil, bfd_tlv: nil)
+                   bfd: nil, bfd_interface: nil, bfd_tlv: nil, hello_padding: :always,
+                   data_link_blocksize: nil)
       @transport = transport
       @scheduler = scheduler
       @log = log
@@ -124,6 +125,8 @@ module ISIS
       @carrier = true
       @metric = metric
       @hello_key = hello_key
+      @hello_padding = HelloPadding.mode(hello_padding)
+      @data_link_blocksize = data_link_blocksize
       setup_bfd(bfd, bfd_interface, bfd_tlv)
       levels ||= { 1 => { database: database, originator: originator, area_key: area_key } }
       unless CIRCUIT_TYPES.key?(levels.keys.sort)
@@ -169,10 +172,12 @@ module ISIS
       define_method(name) { |*args| only_level.public_send(name, *args) }
     end
 
-    # Send a hello now and every hello_interval after.
+    # Send a hello now and every hello_interval after, jittered as clause
+    # 10.1 asks of "all periodic timers, the expiration of which can cause
+    # the transmission of PDUs".
     def start
       send_hello
-      @hello_timer = @scheduler.after(@hello_interval) { start }
+      @hello_timer = @scheduler.after(@scheduler.jittered(@hello_interval)) { start }
       self
     end
 
@@ -252,6 +257,24 @@ module ISIS
         three_way[:neighbor_extended_circuit_id] = @neighbor.extended_circuit_id
       end
       tlvs << Tlv::ThreeWayAdjacency.new(advertised_three_way_state, **three_way.compact)
+      hello = p2p_hello(tlvs)
+      return hello unless HelloPadding.pad?(@hello_padding, up: up?)
+
+      # Clause 8.2.3 c: padded to maxsize, measured on the hello as built.
+      p2p_hello(tlvs + HelloPadding.tlvs(hello.encode.bytesize, hello_maxsize))
+    end
+
+    # Clause 8.2.3 c: maxsize is the largest of dataLinkBlocksize, when the
+    # host gave the link's MTU, originatingL1LSPBufferSize and
+    # originatingL2LSPBufferSize, for the levels this circuit runs.
+    def hello_maxsize
+      sizes = @levels.values.map { |l| l.originator ? l.originator.buffer_size : Originator::LSP_BUFFER_SIZE }
+      [@data_link_blocksize, *sizes].compact.max
+    end
+
+    attr_reader :hello_padding
+
+    def p2p_hello(tlvs)
       hello = Pdu::P2pHello.new(circuit_type: circuit_type, source_id: Octets.new(@system_id), holding_time: holding_time,
                                 local_circuit_id: @local_circuit_id, tlvs: keyed(tlvs, @hello_key))
       hello.key = @hello_key

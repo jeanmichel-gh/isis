@@ -13,7 +13,7 @@ class TestP2pCircuit < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     @lines = []
     @traces = []
@@ -47,6 +47,23 @@ class TestP2pCircuit < Minitest::Test
 
   def transitions(log)
     log.events.select { |e| e.kind == :adjacency }.map { |e| [e.data[:from], e.data[:to]] }
+  end
+
+  # Clause 8.2.3 c: the first IIH padded to maxsize, 1492 by default; with
+  # FRR's default, always, every one. during-adjacency-formation stops
+  # once the adjacency is Up; disabled never pads.
+  def test_hello_padding
+    assert_equal 1492, @a.build_hello.encode.bytesize
+    assert_equal 9497, circuit(A_ID, "00:00:00:00:00:0a", @log_a, name: "a-eth4",
+                               data_link_blocksize: 9497).build_hello.encode.bytesize
+    a = circuit(A_ID, "00:00:00:00:00:0a", @log_a, name: "a-eth2", hello_padding: :disabled)
+    assert_operator a.build_hello.encode.bytesize, :<, 100
+    @a = circuit(A_ID, "00:00:00:00:00:0a", @log_a, name: "a-eth3", hello_padding: :during_adjacency_formation)
+    assert_equal 1492, @a.build_hello.encode.bytesize
+    start_both
+    run_for(7)
+    assert @a.up?
+    assert_operator @a.build_hello.encode.bytesize, :<, 100
   end
 
   def test_both_reach_up_through_initializing
@@ -418,6 +435,47 @@ class TestP2pCircuit < Minitest::Test
     assert_nil held(@a)
   end
 
+  # ISO 10589:2002 7.3.14.2 e, as RFC 3719 section 8 quotes it: an LSP
+  # "with an incorrect LSP Checksum ... SHOULD 1) generate a
+  # corruptedLSPReceived circuit event, 2) discard the PDU". RFC 1142
+  # 7.3.14 e's purge is the 1990 rule; RFC 6232 section 2 calls purging on
+  # a corrupted LSP an implementation deficiency. So no purge goes out and
+  # nothing is held.
+  def test_a_corrupted_lsp_is_discarded_and_not_purged
+    seed(@a, lsp(sequence: 5))
+    up_both
+    run_for(5)
+    before = sent(ISIS::Pdu::Lsp).size
+    bad = ISIS::Pdu.factory(ISIS::Octets.new(lsp(sequence: 6).encode.tap { |o| o[24, 2] = "\xde\xad".b }))
+    assert_equal :checksum, @b.receive_lsp(bad)
+    run_for(5)
+    assert_equal before, sent(ISIS::Pdu::Lsp).size
+    assert(sent(ISIS::Pdu::Lsp).none? { |l| l.lifetime.zero? })
+    assert_equal [5, 5], [held(@a).sequence, held(@b).sequence]
+    event = @b.log.events.reverse.find { |e| e.kind == :refused }
+    assert_equal :corrupted_lsp_received, event.data[:event]
+  end
+
+  # RFC 3719 section 7: "An implementation SHOULD treat all LSPs with a zero
+  # checksum and a non-zero remaining lifetime as if they had as checksum
+  # error." An LSP whose Fletcher sums do come out zero with a Checksum of
+  # 0000, by two octets of an unknown TLV chosen for it, is still refused.
+  def test_a_zero_checksum_is_a_checksum_error
+    up_both
+    octets = ISIS::Pdu::Lsp.new(level: 1, lsp_id: THIRD, lifetime: 1200, sequence: 5,
+                                tlvs: [ISIS::Tlv::AreaAddresses.new("49.0001"),
+                                       ISIS::Tlv::Unknown.new(250, "\x00\x00".b)]).encode
+    start = ISIS::Pdu::Lsp.span_start
+    octets[start + 6 + 2 + 4, 2] = "\x00\x00".b
+    span = octets.byteslice(start..)
+    octets[-2, 2] = ISIS.fletcher(span, span.bytesize - 2)
+    zero = ISIS::Pdu.factory(ISIS::Octets.new(octets))
+    assert_equal 0, zero.checksum
+    assert zero.checksum_ok?, "the sums come out zero"
+    assert_equal :checksum, @a.receive_lsp(zero)
+    assert_nil held(@a)
+  end
+
   # Clause 7.3.15 applies to circuits "over which routeing messages are to
   # be exchanged", so with no adjacency up an LSP changes nothing.
   def test_nothing_is_stored_without_an_adjacency
@@ -443,7 +501,8 @@ class TestP2pCircuit < Minitest::Test
 
   def scenario(logger: nil, tracer: nil)
     clock = ISIS::Runtime::ManualClock.new
-    scheduler = ISIS::Runtime::Scheduler.new(clock)
+    # The same jitter in both runs (clause 10.1): the same seed.
+    scheduler = ISIS::Runtime::Scheduler.new(clock, jitter: ISIS::Runtime::Jitter.new(random: Random.new(10)))
     wire = ISIS::Link::SimulatedWire.new
     sent = []
     tap = ISIS::Link::SimulatedTransport.new(wire)
@@ -490,7 +549,7 @@ class TestP2pCircuitAuthentication < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     TestLogs.heading(name)
     @traces = []

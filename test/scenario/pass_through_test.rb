@@ -34,6 +34,8 @@ require_relative "../support/fake_bfd"
 class TestPassThroughEquivalence < Minitest::Test
   IDS = { a: "0000.0000.000a", b: "0000.0000.000b", c: "0000.0000.000c", d: "0000.0000.000d" }.freeze
   STEP = 0.5
+  # Every run draws the same jitter (RFC 1142 clause 10.1): the same seed.
+  SEED = 1195
 
   # C's host routes for its Redistribution, which the script changes as
   # the harness, not as a control.
@@ -60,7 +62,7 @@ class TestPassThroughEquivalence < Minitest::Test
       @mechanisms = []
       @calls = Hash.new(0)
       @clock = ISIS::Runtime::ManualClock.new
-      @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+      @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter.new(random: Random.new(SEED)))
       @mechanisms << @scheduler
       @ab = ISIS::Link::SimulatedWire.new
       @lan = ISIS::Link::SimulatedWire.new

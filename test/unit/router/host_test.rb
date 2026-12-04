@@ -11,6 +11,7 @@ class TestRouterHost < Minitest::Test
     @dir = Dir.mktmpdir
     FileUtils.mkdir_p(File.join(@dir, "net", "eth1"))
     File.write(File.join(@dir, "net", "eth1", "address"), "02:00:00:00:00:01\n")
+    File.write(File.join(@dir, "net", "eth1", "mtu"), "1500\n")
     # address, index, prefix length, scope, flags, name; scope 20 is link.
     File.write(File.join(@dir, "if_inet6"), <<~INET6)
       fe800000000000000000000000000001 03 40 20 80     eth1
@@ -26,6 +27,13 @@ class TestRouterHost < Minitest::Test
 
   def test_mac
     assert_equal "02:00:00:00:00:01", @host.mac("eth1")
+  end
+
+  # The link's MTU, for the hellos' dataLinkBlocksize (RFC 1142 8.2.3 c,
+  # 8.4.1); nil where sysfs has none.
+  def test_mtu
+    assert_equal 1500, @host.mtu("eth1")
+    assert_nil @host.mtu("eth9")
   end
 
   def test_link_local_is_scope_20_on_that_interface

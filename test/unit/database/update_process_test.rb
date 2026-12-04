@@ -51,7 +51,7 @@ class TestUpdateProcess < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     TestLogs.heading(name)
   end
 
@@ -88,6 +88,55 @@ class TestUpdateProcess < Minitest::Test
     e = h.database.entry(lsp(sequence).lsp_id).store(lsp(sequence))
     e.srm << "h-eth0"
     e
+  end
+
+  # LSPs flagged on +h+, one per System ID in +ids+, each at sequence 5.
+  def flag(h, ids)
+    ids.map do |id|
+      l = ISIS::Pdu::Lsp.new(level: 1, lsp_id: "#{id}.00-00", lifetime: 1200, sequence: 5, tlvs: [])
+      e = h.database.entry(l.lsp_id).store(l)
+      h.flood(e)
+      e
+    end
+  end
+
+  # The times at which +h+ sent an LSP, over +seconds+.
+  def lsp_times(h, seconds)
+    times = []
+    h.define_singleton_method(:transmit) { |pdu| times << scheduler_now if pdu.is_a?(ISIS::Pdu::Lsp); super(pdu) }
+    clock = @clock
+    h.define_singleton_method(:scheduler_now) { clock.now }
+    (seconds * 10).times { @scheduler.advance(0.1) }
+    times
+  end
+
+  # Clause 7.3.15.6: a broadcast circuit scans for SRM "every
+  # minimumBroadcastLSPTransmissionInterval (with jitter applied as
+  # described in 10.1)". A jitter taking a fifth off: one LSP every 4 s,
+  # not 5.
+  def test_broadcast_lsp_transmission_is_jittered
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ->(base) { base * 0.8 })
+    h = host(true)
+    flag(h, %w[0000.0000.00c1 0000.0000.00c2 0000.0000.00c3])
+    times = lsp_times(h, 12)
+    assert_equal 3, times.size
+    times.each_cons(2) { |x, y| assert_in_delta 4.0, y - x, 0.01 }
+  end
+
+  # Clause 7.3.15.5: a point to point circuit sends what SRM flags "every
+  # minimumLSPTransmissionInterval seconds with jitter applied as described
+  # in 10.1", and "The interval between two consecutive transmissions of
+  # the same LSP shall be at least minimumLSPTransmissionInterval", any
+  # interval up to twice it "acceptable". 10.1's jitter only shortens, so
+  # here it lengthens instead, by as much: a fifth off becomes 6 s, not 5
+  # and not 4.
+  def test_point_to_point_retransmission_is_jittered_and_never_short
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ->(base) { base * 0.8 })
+    h = host(false)
+    flag(h, %w[0000.0000.00c1])
+    times = lsp_times(h, 20)
+    assert_equal 4, times.size
+    times.each_cons(2) { |x, y| assert_in_delta 6.0, y - x, 0.01 }
   end
 
   # 7.3.15.1 e 1 iv: a new LSP sets SSN only on a non-broadcast circuit.

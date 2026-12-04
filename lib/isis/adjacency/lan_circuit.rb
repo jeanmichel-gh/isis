@@ -32,8 +32,6 @@ module ISIS
   # A DIS that resigns purges its pseudonode LSP, and one that takes over
   # purges its predecessor's (clause 7.2.3).
   #
-  # Not here yet: hello padding to maxsize (clause 8.4.1), and the jitter
-  # of clause 10.1 on the hello, PSNP and CSNP timers.
   class LanCircuit
     include UpdateProcess
     include Bfd::Circuit
@@ -97,7 +95,8 @@ module ISIS
                    metric: 10, area_key: nil, complete_snp_interval: COMPLETE_SNP_INTERVAL,
                    partial_snp_interval: PARTIAL_SNP_INTERVAL,
                    lsp_transmission_interval: MINIMUM_BROADCAST_LSP_TRANSMISSION_INTERVAL, circuit_type: nil,
-                   bfd: nil, bfd_interface: nil, bfd_tlv: nil)
+                   bfd: nil, bfd_interface: nil, bfd_tlv: nil, hello_padding: :always,
+                   data_link_blocksize: nil)
       raise ArgumentError, "a LAN circuit is Level 1 or Level 2, not #{level.inspect}" unless [1, 2].include?(level)
       # The Circuit Type its hellos carry: :l1 or :l1l2 at Level 1, :l2 or
       # :l1l2 at Level 2. :l1l2 says this system runs both levels on the
@@ -131,6 +130,8 @@ module ISIS
       @ipv6_addresses = ipv6_addresses
       @protocols = protocols
       @hello_key = hello_key
+      @hello_padding = HelloPadding.mode(hello_padding)
+      @data_link_blocksize = data_link_blocksize
       setup_bfd(bfd, bfd_interface, bfd_tlv)
       @neighbors = {} # LAN address as a String => Neighbor
       @carrier = true
@@ -319,6 +320,23 @@ module ISIS
       # IIHs." While the adjacency is not Up: Bfd::Circuit says why.
       listed = @neighbors.values.reject { |n| bfd_hidden?(n) }.map(&:snpa)
       tlvs << Tlv::IsNeighbors.new(listed) unless listed.empty?
+      hello = lan_hello(tlvs)
+      return hello unless HelloPadding.pad?(@hello_padding, up: !up_neighbors.empty?)
+
+      # Clause 8.4.1: padded to maxsize, measured on the hello as built.
+      lan_hello(tlvs + HelloPadding.tlvs(hello.encode.bytesize, hello_maxsize))
+    end
+
+    # Clause 8.4.1: maxsize for a Level n hello is the larger of
+    # dataLinkBlocksize, when the host gave the link's MTU, and
+    # originatingLnLSPBufferSize.
+    def hello_maxsize
+      [@data_link_blocksize, @originator ? @originator.buffer_size : Originator::LSP_BUFFER_SIZE].compact.max
+    end
+
+    attr_reader :hello_padding
+
+    def lan_hello(tlvs)
       hello = Pdu::LanHello.new(level: @level, circuit_type: @circuit_type,
                                 source_id: Octets.new(@system_id), holding_time: holding_time,
                                 priority: @priority, lan_id: Octets.new(lan_id),
@@ -583,20 +601,21 @@ module ISIS
                       retain: Database::MAX_AGE)
     end
 
-    # The PSNP timer, clause 7.3.15.4 a: every partialSNPInterval, from a
-    # system that is not DIS. The jitter clause 10.1 asks for is not
-    # applied.
+    # The PSNP timer, clause 7.3.15.4 a: "every partialSNPInterval seconds
+    # ... with jitter applied as described in 10.1", from a system that is
+    # not DIS.
     def start_psnp_timer
-      @psnp_timer = @scheduler.after(@partial_snp_interval) do
+      @psnp_timer = @scheduler.after(@scheduler.jittered(@partial_snp_interval)) do
         send_psnp unless dis? || up_neighbors.empty?
         start_psnp_timer
       end
     end
 
     # The CSNP timer, clause 7.3.15.3 a: every completeSNPInterval, from the
-    # DIS. Without jitter.
+    # DIS, jittered as clause 10.1 asks of "all periodic timers, the
+    # expiration of which can cause the transmission of PDUs".
     def start_csnp_timer
-      @csnp_timer = @scheduler.after(@complete_snp_interval) do
+      @csnp_timer = @scheduler.after(@scheduler.jittered(@complete_snp_interval)) do
         send_csnp if dis?
         start_csnp_timer
       end
@@ -620,12 +639,17 @@ module ISIS
       up_changed("adjacency with #{neighbor.system_id_s} #{to}")
     end
 
-    # The hello timer, clause 8.4.3 a. Jitter (clause 10.1) is not applied.
+    # The hello timer, clause 8.4.3 a: iSISHelloTimer with jitter applied
+    # as described in 10.1. The DIS's dRISISHelloTimer is not jittered: "In
+    # this case jitter is not applied, since it would result in intervals
+    # of less than one second" (the clause's footnote). Each level's
+    # circuit has its own timer, "separately jittered".
     def periodic_hello
       @pending_hello&.cancel
       @pending_hello = nil
       send_hello
-      @hello_timer = @scheduler.after(current_hello_interval) { periodic_hello }
+      wait = dis? ? @dis_hello_interval : @scheduler.jittered(@hello_interval)
+      @hello_timer = @scheduler.after(wait) { periodic_hello }
     end
 
     # Clause 8.4.3 b: a hello whose contents would differ goes out now, or

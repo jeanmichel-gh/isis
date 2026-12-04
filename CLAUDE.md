@@ -123,7 +123,8 @@ lib/isis/link/             getting bytes on and off a link: LLC framing,
                            the transports, real over datalink-socket
                            and simulated for tests, and carrier, from
                            the kernel's link events
-lib/isis/runtime/          the injected monotonic clock and the scheduler
+lib/isis/runtime/          the injected monotonic clock, the scheduler, and
+                           the jitter of clause 10.1 on periodic timers
 lib/isis/adjacency/        hello generation and the adjacency state machines
 lib/isis/database/         the per level LSP databases and flooding
 lib/isis/receive/          the receive policy: what a received PDU may change
@@ -249,7 +250,10 @@ Time and execution are two injected things, not one:
   lifetimes, retransmission intervals, SPF delays. Protocol code asks the
   clock for the time and never reads the system's.
 * **A scheduler** for callbacks. A timer is a scheduled callback, never a
-  sleep.
+  sleep. It holds the **jitter** of clause 10.1 (`Runtime::Jitter`), with
+  its random source injected like the clock: a seeded one makes a run
+  repeat, which pass-through equivalence needs, and `Jitter::NONE` gives
+  the exact intervals most unit tests count.
 * **Wall clock time is for logs only**, never for a protocol decision.
 
 Transports sit at the edge. A real transport over datalink-socket may
@@ -1827,16 +1831,6 @@ sent without traffic engineering, and no TE attribute is carried.
 
 **Left in the core**, found in the code's own comments:
 
-* Jitter on the LSP refresh timer, clause 10.1
-  (`database/originator.rb`).
-* Jitter on the hello, PSNP and CSNP timers, clause 10.1
-  (`adjacency/lan_circuit.rb`, `adjacency/p2p_level.rb`).
-* Hello padding: to maxsize on a LAN, clause 8.4.1
-  (`adjacency/lan_circuit.rb`), and on the first point to point IIH,
-  clause 8.2.3 c.
-* The purge of a corrupted LSP, RFC 1142 clause 7.3.14 e. isis4r drops
-  an LSP whose checksum is wrong and starts no purge
-  (`database/update_process.rb`, in `receive_lsp`).
 * Interface subnets are not advertised. isisd puts only its config's
   `prefixes` in its LSPs; FRR also advertises each interface's subnet.
   So in the isis4r-frr lab, r1 learns its own link subnets from f1 and
@@ -2042,7 +2036,8 @@ and a resigning DIS purges its pseudonode, a new one its predecessor's
 which is what FRR 8.4.4 sends, byte for byte
 (`test/fixtures/frr-8.4.4-l1-lsp-purge.hex`); with an area key it
 carries TLV 10 (RFC 5304 section 2). A corrupted LSP is dropped and not
-purged, although RFC 1142 7.3.14 e asks for a purge. **Phase 2 gate 1 is
+purged, as ISO 10589:2002 7.3.14.2 e has it where RFC 1142 7.3.14 e
+purged (RFC 3719 section 8; settled 2026-12-03, below). **Phase 2 gate 1 is
 met against FRR 8.4.4**, measured 2026-11-01:
 `test_databases_agree_through_a_dis_change_to_frr` and `..._to_isis4r`
 have the databases agree through a DIS change either way, the old DIS's
@@ -2336,10 +2331,18 @@ hellos, each system's prefix groups, each link's number and the metric
 style, which routescope's simulated area panel reads; `neighbor.start` on
 a circuit already sending leaves it alone, where it used to start a
 second hello timer. routescope's IS-IS scenario conditions and its sim
-actions for isis4r-sim are built (routescope #35 and #36). Not yet in
-the originator: jitter on the refresh timer (clause 10.1). Not yet in the update process: PSNP jitter. A database too large
-for one CSNP or PSNP is sent as a set (2026-11-14). Not yet done in the hellos: the padding RFC 1142 clause
-8.2.3 c asks for on the first IIH, and hello timer jitter. The gem has not been
+actions for isis4r-sim are built (routescope #35 and #36). The
+refresh, hello, PSNP and CSNP timers are jittered (clause 10.1,
+2026-12-03), all but the DIS's hello, as clause 8.4.3 a's footnote asks;
+so are the LSP transmission timers (7.3.15.5 and 7.3.15.6, 2026-12-04),
+lengthened on a point to point circuit, since 7.3.15.5 also holds two
+sends of one LSP at least minimumLSPTransmissionInterval apart. A database too large
+for one CSNP or PSNP is sent as a set (2026-11-14). Hellos are padded
+to maxsize, the larger of the link's MTU less the LLC header and the LSP
+buffer size (clauses 8.2.3 c and 8.4.1, `HelloPadding`, 2026-12-03), as
+FRR 10.7.1 pads them, with per interface `hello_padding` as FRR's `isis
+hello padding`.
+The gem has not been
 published. It is licensed as bgp4r is, GPLv3 or later, or the conditions in
 `LICENSE.txt`. Update this paragraph when that changes.
 
@@ -2969,6 +2972,16 @@ confidently said:
   metric-type should never be seen in TLV 128" (2.1); and section 3's
   six step order of preference, internal metric type first and
   L2->L1 inter-area after intra-area at each type.
+* **A corrupted LSP is discarded, not purged**, read 2026-12-03. RFC
+  3719 section 8 quotes ISO 10589:2002 7.3.14.2 e: an LSP "with an
+  incorrect LSP Checksum or with an invalid PDU syntax SHOULD 1) generate
+  a corruptedLSPReceived circuit event, 2) discard the PDU", the purge of
+  RFC 1142 7.3.14 e having "been found to be disruptive". RFC 6232
+  section 2 calls a purge on a corrupted LSP a deficiency of
+  implementations that predate that corrigendum. RFC 3719 section 7: a
+  zero checksum with a non-zero lifetime is a checksum error too. The
+  2002 text is second hand, through RFC 3719. `receive_lsp` follows it,
+  with the event `corrupted_lsp_received`.
 * **RFC 1195 section 5.3.1** for TLV 129, "one octet per protocol", and
   TLV 132, "four octets per address", with a hello carrying TLV 132 "once
   only" and "up to a maximum of 63 IP addresses". Read through the

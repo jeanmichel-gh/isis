@@ -15,7 +15,9 @@ module BfdCircuitTests
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    # Exact hello intervals: these tests time BFD against the hellos, and a
+    # jittered hello can restart the adjacency inside the window one reads.
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     TestLogs.heading(name)
     @log_a = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock), tracer: TestLogs.tracer(@clock))

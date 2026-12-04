@@ -14,7 +14,7 @@ class TestOriginator < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     TestLogs.heading(name)
     @log_a = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock), tracer: TestLogs.tracer(@clock))
@@ -241,6 +241,8 @@ class TestOriginator < Minitest::Test
   # 7.3.5: regenerated every maximumLSPGenerationInterval, changed or not,
   # and an event between does not reset that timer (7.3.6).
   def test_refresh
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
+    @orig_a, = node(A_ID, "00:00:00:00:00:0a", @log_a, "a-eth9", prefixes: [])
     @orig_a.start
     @scheduler.run_until(@clock.now + 100)
     @orig_a.prefixes << { prefix: "10.9.0.0/16", metric: 1 }
@@ -251,6 +253,38 @@ class TestOriginator < Minitest::Test
     assert_equal [1, 2, 3], generated(@log_a)
     @scheduler.run_until(@clock.now + 900)
     assert_equal [1, 2, 3, 4], generated(@log_a)
+  end
+
+  # Clause 10.1: the refresh timer is jittered. A jitter that takes a
+  # fifth off puts each refresh 720 s after the last, not 900 s
+  # (maximumLSPGenerationInterval); the clause subtracts, never adds.
+  def test_the_refresh_timer_is_jittered
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ->(base) { base * 0.8 })
+    @orig_a, = node(A_ID, "00:00:00:00:00:0a", @log_a, "a-eth9")
+    @orig_a.start
+    @scheduler.run_until(719)
+    assert_equal [1], generated(@log_a)
+    @scheduler.run_until(720)
+    assert_equal [1, 2], generated(@log_a)
+    @scheduler.run_until(1440)
+    assert_equal [1, 2, 3], generated(@log_a)
+  end
+
+  # With the clause's own jitter, seeded: each refresh between 675 and 900 s
+  # after the last, and not all at the same interval.
+  def test_the_refresh_interval_is_random_within_a_quarter
+    jitter = ISIS::Runtime::Jitter.new(random: Random.new(7))
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: jitter)
+    log = ISIS::Runtime::Log.new(clock: @clock)
+    times = []
+    log.on_event { |e| times << @clock.now if e.kind == :origination }
+    orig, = node(A_ID, "00:00:00:00:00:0a", log, "a-eth9")
+    orig.start
+    @scheduler.run_until(9000)
+    gaps = times.each_cons(2).map { |a, b| b - a }
+    assert_operator gaps.size, :>=, 10
+    gaps.each { |g| assert_includes 675.0..900.0, g }
+    assert_operator gaps.uniq.size, :>, 1
   end
 
   # 7.3.16.1: a copy of ours with a higher sequence, from a previous
@@ -447,7 +481,7 @@ class TestOriginatorLevel2 < Minitest::Test
   # flags octet is the last of the 27 octet fixed header.
   def test_a_level_2_database_makes_level_2_lsps
     clock = ISIS::Runtime::ManualClock.new
-    scheduler = ISIS::Runtime::Scheduler.new(clock)
+    scheduler = ISIS::Runtime::Scheduler.new(clock, jitter: ISIS::Runtime::Jitter::NONE)
     db = ISIS::Database.new(level: 2, clock: clock)
     orig = ISIS::Originator.new(system_id: "0000.0000.000a", database: db, scheduler: scheduler,
                                 log: ISIS::Runtime::Log.new(clock: clock))
@@ -467,7 +501,7 @@ end
 class TestOriginatorAreaAddresses < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     TestLogs.heading(name)
     @log = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock))
     @l1 = ISIS::Database.new(level: 1, clock: @clock)
@@ -582,7 +616,7 @@ end
 class TestOriginatorLspNumbers < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     TestLogs.heading(name)
     @log = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock), tracer: TestLogs.tracer(@clock))
     @db = ISIS::Database.new(level: 1, clock: @clock, scheduler: @scheduler, log: @log)
@@ -700,7 +734,7 @@ end
 class TestOriginatorOverload < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     TestLogs.heading(name)
     @log = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock))
     @db = ISIS::Database.new(level: 1, clock: @clock)
@@ -785,7 +819,7 @@ class TestOriginatorIpv6 < Minitest::Test
     clock = ISIS::Runtime::ManualClock.new
     db = ISIS::Database.new(level: 1, clock: clock)
     orig = ISIS::Originator.new(system_id: "0000.0000.000a", database: db,
-                                scheduler: ISIS::Runtime::Scheduler.new(clock),
+                                scheduler: ISIS::Runtime::Scheduler.new(clock, jitter: ISIS::Runtime::Jitter::NONE),
                                 log: ISIS::Runtime::Log.new(clock: clock), protocols: %i[ipv4 ipv6],
                                 prefixes: [{ prefix: "192.0.2.1/32", metric: 1 }],
                                 ipv6_addresses: ["2001:db8::1"],
@@ -810,7 +844,7 @@ class TestOriginatorAreaPrefixes < Minitest::Test
 
   def originator(metric_style)
     clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(clock, jitter: ISIS::Runtime::Jitter::NONE)
     @db = ISIS::Database.new(level: 2, clock: clock)
     ISIS::Originator.new(system_id: "0000.0000.000a", database: @db, scheduler: @scheduler,
                          log: ISIS::Runtime::Log.new(clock: clock), is_type: 3, metric_style: metric_style,
@@ -845,7 +879,7 @@ end
 class TestOriginatorGenerationTiming < Minitest::Test
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     TestLogs.heading(name)
     @log = ISIS::Runtime::Log.new(clock: @clock, logger: TestLogs.logger(@clock), tracer: TestLogs.tracer(@clock))
     @db = ISIS::Database.new(level: 1, clock: @clock, scheduler: @scheduler, log: @log)

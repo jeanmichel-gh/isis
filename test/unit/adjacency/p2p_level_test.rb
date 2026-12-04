@@ -13,7 +13,7 @@ class TestP2pLevel < Minitest::Test
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
-    @scheduler = ISIS::Runtime::Scheduler.new(@clock)
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ISIS::Runtime::Jitter::NONE)
     @wire = ISIS::Link::SimulatedWire.new
     @circuits = {}
     @originators = {}
@@ -54,6 +54,27 @@ class TestP2pLevel < Minitest::Test
 
   def usage(who)
     @circuits.fetch(who).neighbor&.usage
+  end
+
+  # Clause 10.1: the point to point hello timer and the PSNP timer of each
+  # level are jittered. A jitter taking a fifth off: hellos every 2.4 s, not
+  # 3, and PSNPs every 1.6 s, not 2 (7.3.15.4 b).
+  def test_the_hello_and_psnp_timers_are_jittered
+    @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ->(base) { base * 0.8 })
+    node(:a, [1])
+    node(:b, [1])
+    clock = @clock
+    hellos = []
+    psnps = []
+    circuit = @circuits[:a]
+    circuit.define_singleton_method(:send_hello) { |*a, **k| hellos << clock.now; super(*a, **k) }
+    circuit.level(1).define_singleton_method(:send_psnp) { |*| psnps << clock.now }
+    start
+    run_for(40)
+    hellos.each_cons(2) { |x, y| assert_in_delta 2.4, y - x, 0.01 }
+    assert_operator hellos.size, :>=, 10
+    psnps.each_cons(2) { |x, y| assert_in_delta 1.6, y - x, 0.01 }
+    assert_operator psnps.size, :>=, 10
   end
 
   # Both at both levels in one area: the adjacency serves both, the hello

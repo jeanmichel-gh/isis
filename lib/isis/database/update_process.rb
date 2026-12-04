@@ -42,11 +42,21 @@ module ISIS
       # present" (7.3.16.4).
       return receive_purge(lsp) if lsp.lifetime.zero?
 
-      # Clause 7.3.14 e asks for a corrupted LSP to be treated as expired
-      # and purged. isis4r drops it and starts no purge.
-      unless lsp.checksum_ok?
-        return refuse_pdu(:checksum, "LSP #{id}: checksum #{format('0x%04x', lsp.checksum)} is wrong; " \
-                                     "dropped, and not purged as RFC 1142 7.3.14 e asks")
+      # A corrupted LSP is discarded, and no purge started. RFC 1142 7.3.14 e
+      # asked for it to be treated as expired and purged; ISO 10589:2002
+      # 7.3.14.2 e, as RFC 3719 section 8 quotes it, says it "SHOULD 1)
+      # generate a corruptedLSPReceived circuit event, 2) discard the PDU",
+      # since the purge "has been found to be disruptive". RFC 6232 section
+      # 2 calls a purge on a corrupted LSP an implementation deficiency.
+      # And RFC 3719 section 7: "An implementation SHOULD treat all LSPs
+      # with a zero checksum and a non-zero remaining lifetime as if they
+      # had as checksum error", where 7.3.14.2 i would purge them too.
+      if lsp.checksum.zero? || !lsp.checksum_ok?
+        return refuse_pdu(:checksum, "LSP #{id}: checksum #{format('0x%04x', lsp.checksum)} is " \
+                                     "#{lsp.checksum.zero? ? 'zero (RFC 3719 section 7)' : 'wrong'}; " \
+                                     "corruptedLSPReceived, discarded and not purged " \
+                                     "(ISO 10589:2002 7.3.14.2 e, RFC 3719 section 8)",
+                          event: :corrupted_lsp_received)
       end
       # Clause 7.3.15.1 c and d: an LSP with this system's ID, or one a
       # generator here generates, such as a simulated system's.
@@ -238,6 +248,9 @@ module ISIS
     # every minimumBroadcastLSPTransmissionInterval (clause 7.3.15.6). The
     # clause picks that one "at random"; this takes the lowest LSP ID, so a
     # run is reproducible without an injected source of randomness.
+    #
+    # Both intervals are jittered (clause 10.1), as 7.3.15.5 and 7.3.15.6
+    # each ask; see retransmission_wait for how.
     def send_srm_lsps
       @srm_timer = nil
       entries = @database.entries.select { |e| e.srm.include?(@name) && !e.placeholder? }
@@ -247,7 +260,7 @@ module ISIS
       end
       entries.each { |entry| transmit(outgoing(entry)) }
       more = broadcast? ? @database.entries.any? { |e| e.srm.include?(@name) } : !entries.empty?
-      schedule_srm(@lsp_transmission_interval) if more
+      schedule_srm(retransmission_wait) if more
       entries.size
     end
 
@@ -414,6 +427,24 @@ module ISIS
       schedule_srm(0)
     end
 
+    # The wait before the next scan of SRM. On a broadcast circuit it is
+    # minimumBroadcastLSPTransmissionInterval "with jitter applied as
+    # described in 10.1" (7.3.15.6), which shortens it.
+    #
+    # On a point to point circuit 7.3.15.5 asks for jitter too, but also
+    # that "The interval between two consecutive transmissions of the same
+    # LSP shall be at least minimumLSPTransmissionInterval", and calls any
+    # interval "between minimumLSPTransmissionInterval and 2 *
+    # minimumLSPTransmissionInterval" acceptable. 10.1's jitter only
+    # shortens, so the two cannot both hold as written; here the same
+    # random part is added instead of taken away, so the wait is between
+    # the interval and a quarter more, inside what the clause accepts.
+    # That is our reading, not the clause's words.
+    def retransmission_wait
+      jittered = @scheduler.jittered(@lsp_transmission_interval)
+      broadcast? ? jittered : (2 * @lsp_transmission_interval) - jittered
+    end
+
     def schedule_srm(delay)
       @srm_timer ||= @scheduler.after(delay) { send_srm_lsps }
     end
@@ -520,8 +551,8 @@ module ISIS
       pdu.class.name.split("::").last
     end
 
-    def refuse_pdu(reason, why)
-      @log.info("refused: #{why}", circuit: @name, kind: :refused, reason: reason)
+    def refuse_pdu(reason, why, **data)
+      @log.info("refused: #{why}", circuit: @name, kind: :refused, reason: reason, **data)
       reason
     end
   end

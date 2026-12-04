@@ -15,8 +15,12 @@ class SimHost
 
   def link(name)
     { transport: ISIS::Link::SimulatedTransport.new(@wires[name]), snpa: @macs.fetch(name),
-      link_local: link_local(name) }
+      link_local: link_local(name), mtu: mtus[name] }
   end
+
+  # An interface's MTU, as Router::Host#mtu reads it from sysfs; none
+  # unless a test sets it.
+  def mtus = (@mtus ||= {})
 
   # An interface's IPv6 link-local addresses, as Router::Host#link_local
   # reads them: fe80:: and the MAC's last octet, unless a test set them in
