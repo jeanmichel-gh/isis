@@ -49,12 +49,14 @@ The backups each PLR computes, read from routescope's `isis_backup` and `ti_lfa`
 
 ### failover
 
-r1's link to r2 loses carrier. The scenario checks that r1 forwards on its backup, then converges, then puts the link back.
+r1's link to r2 loses carrier. The scenario checks that r1 converges on the path through f1, then puts the link back, and that r1 has its backup again. Since isis #178, isisd reads carrier and drops the adjacency at once, so r1's kernel is on its backup too briefly for a poll to see it; the scenario no longer asks.
 
 - An IP flow from r1, sourced from 10.0.17.1, and a labelled flow from f1, both to r3's loopback, count what the failure loses.
 - The IP flow is sourced from r1's link address, not its loopback. A reply to r1's loopback goes on label 22001 through r2, and a label route has no backup in the kernel (routescope `docs/design/ti-lfa.md`, step 2c). With the loopback as source, the replies were lost until isisd converged.
 
-Measured on ospflab, 2026-11-23, one run, with the host at a load near 150 on 6 CPUs and swapping:
+On ospflab, 2026-12-04, at a load near 12 on 6 CPUs: isisd converged on the path through f1 in 0.82 s, and with the link back r1 was on r2 again in 0.71 s.
+
+Measured on ospflab, 2026-11-23, one run, before isis #178, with the host at a load near 150 on 6 CPUs and swapping:
 
 - r1 forwarded on its backup 0.64 s after the link went down: through f1 (10.0.17.2) on 16006, 15000, 15000, 24003.
 - isisd converged on the path through f1 at metric 1040 in 9.9 s; the link back, r1 was on r2 again in 1.3 s.

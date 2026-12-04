@@ -1,13 +1,15 @@
 # A scenario for routescope's Scenarios panel (routescope docs/scenarios.md).
 name: r1 loses its link to r2
 description: >
-  r2's end of the r1-r2 link goes down, so r1's eth1 loses carrier and
-  r1's kernel takes the backups isisd installed, before isisd
-  converges. Two flows cross the failure, and what each lost is
-  measured: r1's own IP ping to r3 (RFC 9855 5, the catalog's
-  packet_ip), and f1's, which reaches r1 on r3's label (packet_prefix_sid):
-  a label route has no backup in the kernel, so it waits for isisd
-  (routescope docs/design/ti-lfa.md, step 2c). Then the link comes back.
+  r2's end of the r1-r2 link goes down, so r1's eth1 loses carrier.
+  r1's kernel takes the backups isisd installed. isisd reads carrier
+  and drops the adjacency at once, so the kernel is on a backup too
+  briefly for a poll to see it; the flows count what is lost. Two
+  flows cross the failure: r1's own IP ping to r3 (RFC 9855 5, the
+  catalog's packet_ip), and f1's, which reaches r1 on r3's label
+  (packet_prefix_sid): a label route has no backup in the kernel, so
+  it waits for isisd (routescope docs/design/ti-lfa.md, step 2c). Then
+  the link comes back.
 timeout: 300
 
 steps:
@@ -30,9 +32,6 @@ steps:
   - sleep: 2
   - interface: r2:eth1
     state: down
-  - expect: { backup_used: { node: r1, prefix: 10.255.0.3/32 } }
-    within: 5
-    measure: backup
   - expect: { isis_route: { node: r1, prefix: 10.255.0.3/32, next_hop: 10.0.17.2, metric: 1040 } }
     within: 60
     measure: converged

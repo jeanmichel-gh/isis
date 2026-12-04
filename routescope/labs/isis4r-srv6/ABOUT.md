@@ -64,7 +64,11 @@ The SRv6 backups isisd computes before any failure. Then `policy.ti_lfa` moves r
 
 ### failover
 
-r2's end of the r1-r2 link goes down, so both ends lose carrier. h1 pings h2 on their `::2` addresses across the failure. One run:
+r2's end of the r1-r2 link goes down, so both ends lose carrier. h1 pings h2 on their `::2` addresses across the failure. The scenario checks that r1 converges on the path through f1, that the flow lost under 1 s, and that r1 has its backup again once the link is back. Since isis #178, isisd reads carrier and drops the adjacency at once, so the kernels are on their backups too briefly for a poll to see them; the scenario no longer asks.
+
+On ospflab, 2026-12-04, at a load near 30 on 6 CPUs: isisd converged in 0.38 s, and with the link back r1 was on r2 again in 2.3 s.
+
+One run before isis #178:
 
 - r1's kernel forwarded on its backup 0.88 s after the link went down, out of eth2 with f1's End.X, r6's and r5's End.X, and r4's End.DT6. r2's kernel did the same 1.1 s after, with r6's End.DT6 for the replies.
 - isisd converged on the path through f1, at metric 1040, in 9.4 s. With the link back, r1 was on r2 again in 1.6 s.
