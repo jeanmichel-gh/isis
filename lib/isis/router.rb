@@ -140,7 +140,7 @@ module ISIS
 
     attr_reader :config, :system_id, :levels, :databases, :originators, :decisions, :interfaces, :segment_routing, :srv6,
                 :label_table, :srv6_forwarding, :srv6_refusal, :flex_config, :flex_algos,
-                :leak, :summary, :redistributions, :adapters, :log, :scheduler, :clock, :bfd
+                :leak, :summary, :redistributions, :adapters, :log, :scheduler, :clock, :bfd, :carrier
 
     def initialize(config, clock:, scheduler:, log:, host:)
       @config = self.class.normalize(config)
@@ -293,6 +293,7 @@ module ISIS
       @decisions.each_value(&:start)
       @redistributions.each(&:start)
       link_local_timer
+      watch_carrier
       self
     end
 
@@ -333,10 +334,28 @@ module ISIS
       end
     end
 
-    # One turn of the loop: run what is due, then read frames for at most
-    # +wait+ seconds, shorter when a timer is due sooner. Each frame goes to
-    # every circuit on its interface; each takes its own level's.
+    # Carrier lost on interface +name+ (+up+ false) or back (true): each of
+    # its circuits is told, and takes its adjacencies down at once or sends
+    # a hello (P2pCircuit#carrier_lost, LanCircuit#carrier_lost). Returns
+    # the interface, or nil when it is not one of this router's.
+    def carrier_changed(name, up)
+      i = interface(name) or return nil
+      up ? i.each_circuit(&:carrier_restored) : i.each_circuit(&:carrier_lost)
+      i
+    end
+
+    # What the host's carrier watch says changed since the last turn.
+    def poll_carrier
+      @carrier&.poll&.each { |name, up| carrier_changed(name, up) }
+    end
+
+    # One turn of the loop: what carrier said, what is due, then frames for
+    # at most +wait+ seconds, shorter when a timer is due sooner. Each frame
+    # goes to every circuit on its interface; each takes its own level's.
+    # Carrier is read first, so a frame queued before the link went is not
+    # taken for a neighbour still there.
     def step(wait: 0.1)
+      poll_carrier
       @scheduler.run_due
       due = @scheduler.next_due
       wait = (due - @clock.now).clamp(0.0, wait) if due
@@ -468,6 +487,22 @@ module ISIS
     private
 
     def protocols = @config.fetch(:ipv6, false) ? %i[ipv4 ipv6] : %i[ipv4]
+
+    # The host's carrier watch, when it has one (Host#carrier, Link::
+    # Carrier on Linux): each interface's state now, and an interface
+    # without carrier at start is told so. One the host cannot watch is
+    # logged, and its adjacencies wait out their holding time on carrier
+    # loss, as before.
+    def watch_carrier
+      @carrier = @host.respond_to?(:carrier) ? @host.carrier : nil
+      return unless @carrier
+
+      @carrier.watch(@interfaces.map(&:name)).each { |name, up| carrier_changed(name, false) if up == false }
+    rescue SystemCallError => e
+      @log.warn("carrier is not watched: #{e.message}; an adjacency on a link that loses carrier waits out " \
+                "its holding time")
+      @carrier = nil
+    end
 
     # Every LINK_LOCAL_INTERVAL on the scheduler, refresh_link_locals.
     def link_local_timer

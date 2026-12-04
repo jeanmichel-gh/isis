@@ -178,6 +178,17 @@ On such an interface, while bfdd4r answers:
 whatever BFD does, for a test that wants a router that says one thing and
 does another; isis4r-sim takes it on its own interfaces.
 
+**Carrier.** isisd watches the kernel's link events (rtnetlink,
+`Link::Carrier`). When an interface stops running, carrier lost or set
+down, its adjacencies go Down on the next turn of the loop, with reason
+`carrier`, not when their hold time runs out, and what arrives on it is
+ignored until it runs again; then a hello goes at once, and the
+adjacencies come up as they first did. A LAN's DIS resigns with its
+neighbours gone. There is no delay to ride out a flap: the kernel's own
+IP backups switch at once on carrier loss (`docs/ti-lfa.md`), and isisd
+follows it. One that cannot open the netlink socket says so at warn and
+waits out the hold time, as before.
+
 TI-LFA (RFC 9855) is per interface, with `ti_lfa: link` or `node`: after
 each SPF run, every route whose next hops all go through that
 interface's neighbour gets a backup, a next hop and the labels to push,
@@ -579,7 +590,9 @@ An event is one log line above debug, as `show.log` and
   A reason that names an LSP is written as the `database` event names it,
   `LSP 0000.0001.0101.00-00 sequence 0x000001a7`.
 - `kind: "adjacency"` with `data.reason: "bfd"` is an adjacency taken
-  Down by BFD. `kind: "bfd"` is a session's change, with `interface`,
+  Down by BFD, with `"carrier"` one taken Down by carrier loss, and with
+  `"expired"` one whose hold time ran out. `kind: "carrier"`, with
+  `data.up` false or true, is an interface's carrier going or coming. `kind: "bfd"` is a session's change, with `interface`,
   `peer`, `from` and `to`, or bfdd4r going or coming.
 - `data.refresh: true`, on an `origination` or a `database` event, says
   the LSP's content is what it was, only a new sequence (RFC 1142 7.3.5).

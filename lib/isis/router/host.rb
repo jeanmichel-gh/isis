@@ -96,6 +96,12 @@ module ISIS
         BFD::Client.new("isisd")
       end
 
+      # The kernel's link events, which tell a circuit its link lost
+      # carrier (Link::Carrier). One for the host, made on first use.
+      def carrier
+        @carrier ||= Link::Carrier.new(log: @log)
+      end
+
       def route_source
         @source ||= Forwarding::Netlink.new(log: @log)
       end
@@ -105,6 +111,8 @@ module ISIS
         @sockets.clear
         @source&.close
         @source = nil
+        @carrier&.close
+        @carrier = nil
       end
 
       def mac(name) = File.read(File.join(@sysfs, name, "address")).strip
