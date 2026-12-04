@@ -464,16 +464,6 @@ module ISIS
       was.each { |n| level(n).adjacency_down } if before == :up && @neighbor.state != :up
       return unless @neighbor.state == :up
 
-      # Up here, the neighbour is still Initializing until a hello of ours
-      # says Up (RFC 5303 3.2's table), and drops our CSNP and LSPs until
-      # then (RFC 1142 7.3.15.1 a). The next periodic hello can be a whole
-      # interval away, while a new LSP goes after FLOOD_HOLD; one dropped
-      # then waited out minimumLSPTransmissionInterval, since a CSNP
-      # omitting a copy already sent does not send it again before. So a
-      # hello goes now, before the levels send anything (2026-12-04,
-      # frr_ti_lfa_test's pq_node on ospflab, 3 runs of 52 missing D's LSP
-      # at B for 4 s). Neither RFC asks for it; neither forbids it.
-      send_hello if before != :up && hellos?
       gained = before == :up ? usage - was : usage
       lost = before == :up ? was - usage : []
       lost.each { |n| level(n).adjacency_down }
@@ -567,8 +557,7 @@ module ISIS
         before = n.state
         n.state = :up
         @log.debug("adjacency with #{n.system_id_s} no longer held for BFD", circuit: @name)
-        # settle sends the hello, which says what BFD now allows.
-        return settle(before, n.usage || [], [n.ip_addresses, n.ipv6_addresses])
+        settle(before, n.usage || [], [n.ip_addresses, n.ipv6_addresses])
       end
       bfd_hello_changed
     end
