@@ -1870,9 +1870,10 @@ of the same LSP from the neighbour, crossing on the wire, acknowledges
 it first; sent at 0, the crossing copies took
 `ti_lfa_too_deep`'s 33-neighbour hub down in CI. The update process
 keeps the last send of each LSP on
-the circuit, and the tick every minimumLSPTransmissionInterval sends
-only what was last sent that long ago, so a retransmission comes 5 to
-10 s after the send before it (RFC 1142 7.3.15.5). The timer still
+the circuit, and the tick, when the earliest last send is
+minimumLSPTransmissionInterval old plus master's jitter, sends only
+what was last sent that long ago, so a retransmission comes 5 to 6.25 s
+after the send before it (RFC 1142 7.3.15.5). The timer still
 stops when nothing is flagged (#127), and a LAN is unchanged.
 `test/scenario/p2p_flooding_test.rb`: on three systems in a line, a
 second change made while the first is unacknowledged reaches the far

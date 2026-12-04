@@ -258,10 +258,13 @@ and part of that was this hold, at each hop.
   `clear_srm` forgets it. A new version, or a purge of a sequence
   already sent, is due at once. The same version flagged again, as a
   CSNP that crossed it does, waits for the tick.
-- The tick is `schedule_srm(lsp_transmission_interval)`, one per
-  circuit, set while anything is flagged; it still stops when nothing
-  is (option 1). So a retransmission comes between 5 and 10 s after the
-  send before it, the window 7.3.15.5 allows.
+- The tick is one timer per circuit, set while anything is flagged; it
+  still stops when nothing is (option 1). As first built it ran every
+  `lsp_transmission_interval`, so a retransmission came 5 to 10 s after
+  the send before it. Rebased on master's jitter (390ca36, 2026-12-04),
+  it runs when the earliest last send is an interval old, plus
+  `retransmission_wait`'s jitter, which lengthens it by up to a quarter:
+  5 to 6.25 s, as master has it, inside the window 7.3.15.5 allows.
 - A LAN is unchanged: its path is `send_srm_lsps_broadcast`, the code
   it had.
 - No flag. A test that wants the old hold replaces `set_srm` on one
@@ -269,7 +272,7 @@ and part of that was this hold, at each hop.
 
 Tests: `test/unit/database/update_process_test.rb` on the manual clock
 (a new LSP while the timer runs goes at once; an unacknowledged one
-goes again 5 to 10 s after its last send; an acknowledged one does
+goes again an interval after its last send; an acknowledged one does
 not; the same version flagged again waits; the timer stops; a LAN is
 unchanged), each shown failing with the fix broken. And
 `test/scenario/p2p_flooding_test.rb`, three systems in a line: A
