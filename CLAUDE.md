@@ -2330,7 +2330,10 @@ a circuit already sending leaves it alone, where it used to start a
 second hello timer. routescope's IS-IS scenario conditions and its sim
 actions for isis4r-sim are built (routescope #35 and #36). The
 refresh, hello, PSNP and CSNP timers are jittered (clause 10.1,
-2026-12-03), all but the DIS's hello, as clause 8.4.3 a's footnote asks. A database too large
+2026-12-03), all but the DIS's hello, as clause 8.4.3 a's footnote asks;
+so are the LSP transmission timers (7.3.15.5 and 7.3.15.6, 2026-12-04),
+lengthened on a point to point circuit, since 7.3.15.5 also holds two
+sends of one LSP at least minimumLSPTransmissionInterval apart. A database too large
 for one CSNP or PSNP is sent as a set (2026-11-14). Hellos are padded
 to maxsize, the larger of the link's MTU less the LLC header and the LSP
 buffer size (clauses 8.2.3 c and 8.4.1, `HelloPadding`, 2026-12-03), as

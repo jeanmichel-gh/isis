@@ -248,6 +248,9 @@ module ISIS
     # every minimumBroadcastLSPTransmissionInterval (clause 7.3.15.6). The
     # clause picks that one "at random"; this takes the lowest LSP ID, so a
     # run is reproducible without an injected source of randomness.
+    #
+    # Both intervals are jittered (clause 10.1), as 7.3.15.5 and 7.3.15.6
+    # each ask; see retransmission_wait for how.
     def send_srm_lsps
       @srm_timer = nil
       entries = @database.entries.select { |e| e.srm.include?(@name) && !e.placeholder? }
@@ -257,7 +260,7 @@ module ISIS
       end
       entries.each { |entry| transmit(outgoing(entry)) }
       more = broadcast? ? @database.entries.any? { |e| e.srm.include?(@name) } : !entries.empty?
-      schedule_srm(@lsp_transmission_interval) if more
+      schedule_srm(retransmission_wait) if more
       entries.size
     end
 
@@ -422,6 +425,24 @@ module ISIS
 
       entry.srm << @name
       schedule_srm(0)
+    end
+
+    # The wait before the next scan of SRM. On a broadcast circuit it is
+    # minimumBroadcastLSPTransmissionInterval "with jitter applied as
+    # described in 10.1" (7.3.15.6), which shortens it.
+    #
+    # On a point to point circuit 7.3.15.5 asks for jitter too, but also
+    # that "The interval between two consecutive transmissions of the same
+    # LSP shall be at least minimumLSPTransmissionInterval", and calls any
+    # interval "between minimumLSPTransmissionInterval and 2 *
+    # minimumLSPTransmissionInterval" acceptable. 10.1's jitter only
+    # shortens, so the two cannot both hold as written; here the same
+    # random part is added instead of taken away, so the wait is between
+    # the interval and a quarter more, inside what the clause accepts.
+    # That is our reading, not the clause's words.
+    def retransmission_wait
+      jittered = @scheduler.jittered(@lsp_transmission_interval)
+      broadcast? ? jittered : (2 * @lsp_transmission_interval) - jittered
     end
 
     def schedule_srm(delay)
