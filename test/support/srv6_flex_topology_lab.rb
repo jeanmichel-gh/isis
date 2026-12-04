@@ -31,19 +31,22 @@ class Srv6FlexTopologyLab < FlexTopologyLab
   def flex6(name) = format("fc00:80:%x::/48", number(name))
   def base6(name) = format("fc00:0:%x::/48", number(name))
 
-  # Waits until S holds every LSP as its system made it and a route to
-  # every IPv6 loopback, then reads what S holds twice, 3 s apart, until
-  # both agree.
+  # Waits until S holds every LSP as its system made it, so does every
+  # other isisd, each system's LSP says whether it takes part (#whole?),
+  # and S has a route to every IPv6 loopback, then reads what S holds
+  # twice, 3 s apart, until both agree.
   def settled_srv6_flex(timeout = 120)
     loopbacks = (@systems - [plr]).map { "#{loopback6(_1)}/128" }
     deadline = Time.now + timeout
     readings = []
     while Time.now < deadline
-      if wait_for(deadline - Time.now) { flooded? && (loopbacks - isisd(plr, "show.routes").map { _1["prefix"] }).empty? }
+      if wait_for(deadline - Time.now) {
+        flooded? && (loopbacks - isisd(plr, "show.routes").map { _1["prefix"] }).empty? && whole?
+      }
         first = srv6_flex_reading
         sleep 3
         second = srv6_flex_reading
-        return second if first == second && flooded?
+        return second if first == second && flooded? && whole?
 
         readings = [first, second]
       end
