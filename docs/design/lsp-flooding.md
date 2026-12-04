@@ -260,9 +260,18 @@ and part of that was this hold, at each hop.
   CSNP that crossed it does, waits for the tick. So does one the
   neighbour dropped because its side of the adjacency was not yet Up
   (7.3.15.1 a): found 2026-12-04 in `frr_ti_lfa_test`'s pq_node, B
-  without D's LSP for about 4 s. The cure is in the hellos, not here:
-  `P2pCircuit` sends a hello as soon as it comes Up, so the neighbour
-  is Up before the LSPs, 0.1 s later, arrive.
+  without D's LSP for about 4 s, in 3 runs of 52 on ospflab. A hello
+  sent at once on coming Up cured it (0 of 50, #183), and was reverted:
+  with it, `frr_srv6_ti_lfa_test`'s ti_lfa_too_deep, a hub with 33
+  neighbours, settled in 17 to 25 s in 10 runs of 14 on 4 CPUs, took
+  111 to 151 s in 3 and failed in 1, against 18 to 27 s in 14 of 14
+  without it; in CI both its tests failed twice in a row. The likely
+  mechanism, read in the hub's log and not measured: without the hello
+  the side that came Up first lost its first LSPs and resent them 5 s
+  later, which spread each adjacency's first exchange; with it, all 33
+  went at once, and the hub's hellos waited behind the LSPs it read
+  until its neighbours expired. A cure for the 4 s that keeps the hub
+  settling is open.
 - The tick is one timer per circuit, set while anything is flagged; it
   still stops when nothing is (option 1). As first built it ran every
   `lsp_transmission_interval`, so a retransmission came 5 to 10 s after
