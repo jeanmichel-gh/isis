@@ -50,6 +50,8 @@ class TestUpdateProcess < Minitest::Test
   end
 
   ID = "0000.0000.00cc.00-00"
+  # A point-to-point circuit sends a newly flagged LSP this long after.
+  HOLD = ISIS::UpdateProcess::FLOOD_HOLD
 
   def setup
     @clock = ISIS::Runtime::ManualClock.new
@@ -161,7 +163,7 @@ class TestUpdateProcess < Minitest::Test
       assert_equal :new, c.receive_lsp(lsp)
       assert_equal ["h-eth1"], entry(c).srm.to_a, "broadcast #{broadcast}: SRM on the other circuit, not on C"
       assert_equal(broadcast ? [] : ["h-eth0"], entry(c).ssn.to_a, "broadcast #{broadcast}: SSN cleared on the other")
-      @scheduler.advance(0)
+      @scheduler.advance(HOLD)
       assert_equal [lsp.lsp_id], other.sent.grep(ISIS::Pdu::Lsp).map(&:lsp_id), "broadcast #{broadcast}"
       assert_empty c.sent.grep(ISIS::Pdu::Lsp), "broadcast #{broadcast}: not sent back on C"
     end
@@ -173,7 +175,7 @@ class TestUpdateProcess < Minitest::Test
     held(c, 4)
     assert_equal :newer, c.receive_lsp(lsp(5))
     assert_equal ["h-eth1"], entry(c).srm.to_a
-    @scheduler.advance(0)
+    @scheduler.advance(HOLD)
     assert_equal [5], other.sent.grep(ISIS::Pdu::Lsp).map(&:sequence)
   end
 
@@ -263,7 +265,7 @@ class TestUpdateProcess < Minitest::Test
     assert_equal :newer, c.receive_lsp(purge)
     assert_equal ["h-eth1"], entry(c).srm.to_a
     assert_equal ["h-eth0"], entry(c).ssn.to_a
-    @scheduler.advance(0)
+    @scheduler.advance(HOLD)
     assert_equal [0], other.sent.grep(ISIS::Pdu::Lsp).map(&:lifetime)
   end
 
@@ -408,25 +410,25 @@ class TestUpdateProcess < Minitest::Test
   def test_a_new_lsp_after_the_acknowledgement_goes_at_once
     h = host(false)
     flood_version(h, 5)
-    @scheduler.run_until(0)
+    @scheduler.run_until(HOLD)
     assert_equal [5], sent_sequences(h)
-    @scheduler.run_until(0.2)
+    @scheduler.run_until(0.3)
     h.receive_snp(snp(5))
     @scheduler.run_until(1.5)
     flood_version(h, 6)
-    @scheduler.run_until(1.5)
+    @scheduler.run_until(1.5 + HOLD)
     assert_equal [5, 6], sent_sequences(h)
   end
 
-  # docs/design/lsp-flooding.md, option 2: a new version goes at once,
-  # even while the first awaits its acknowledgement and the timer runs.
-  # Under option 1 alone it waited to 5 s, the timer's next tick.
+  # docs/design/lsp-flooding.md, option 2: a new version goes after the
+  # hold, even while the first awaits its acknowledgement and the timer
+  # runs. Under option 1 alone it waited to 5 s, the timer's next tick.
   def test_a_new_lsp_while_the_timer_runs_goes_at_once
     h = host(false)
     flood_version(h, 5)
     @scheduler.run_until(1.5)
     flood_version(h, 6)
-    @scheduler.run_until(1.5)
+    @scheduler.run_until(1.5 + HOLD)
     assert_equal [5, 6], sent_sequences(h)
   end
 
@@ -437,7 +439,7 @@ class TestUpdateProcess < Minitest::Test
     flood_version(h, 5)
     @scheduler.run_until(1.5)
     h.flood(h.database.entry(other_lsp.lsp_id).store(other_lsp))
-    @scheduler.run_until(1.5)
+    @scheduler.run_until(1.5 + HOLD)
     assert_equal [5, 3], sent_sequences(h)
   end
 
@@ -453,11 +455,12 @@ class TestUpdateProcess < Minitest::Test
 
   # Clause 7.3.15.5: "Any technique which ensures the interval will be
   # between minimumLSPTransmissionInterval and 2 *
-  # minimumLSPTransmissionInterval is acceptable." One LSP sent at 0, the
-  # tick's phase, and one at 3, out of it: each goes again 5 s after its
-  # last send, here with no jitter, never sooner, since the tick runs when
-  # the earliest last send is an interval old. The one at 3 goes at 8, not
-  # at the tick at 5 that sends the other.
+  # minimumLSPTransmissionInterval is acceptable." One LSP flagged at 0,
+  # the tick's phase, and one at 3, out of it, each sent the hold later:
+  # each goes again 5 s after its last send, here with no jitter, never
+  # sooner, since the tick runs when the earliest last send is an interval
+  # old. The one sent at 3.1 goes at 8.1, not at the tick at 5.1 that sends
+  # the other.
   def test_an_unacknowledged_lsp_goes_again_between_one_and_two_intervals
     h = host(false)
     flood_version(h, 5)
@@ -469,7 +472,7 @@ class TestUpdateProcess < Minitest::Test
       assert_operator times.size, :>=, 4
       times.each_cons(2) { |a, b| assert_in_delta 5.0, b - a, 1e-9, "#{times.inspect}" }
     end
-    assert_equal [3.0, 8.0, 13.0], send_times(h, other_lsp.lsp_id).first(3)
+    [3.0, 8.0, 13.0].zip(send_times(h, other_lsp.lsp_id)) { |want, got| assert_in_delta want + HOLD, got, 1e-9 }
   end
 
   # SRM set again for a version sent less than an interval ago, as a CSNP
@@ -480,9 +483,9 @@ class TestUpdateProcess < Minitest::Test
     e = flood_version(h, 5)
     @scheduler.run_until(1)
     h.flood(e)
-    @scheduler.run_until(4.9)
+    @scheduler.run_until(4.9 + HOLD)
     assert_equal [5], sent_sequences(h)
-    @scheduler.run_until(5)
+    @scheduler.run_until(5 + HOLD)
     assert_equal [5, 5], sent_sequences(h)
   end
 
@@ -496,6 +499,30 @@ class TestUpdateProcess < Minitest::Test
     h.receive_snp(snp(6))
     @scheduler.run_until(30)
     assert_equal [5, 6], sent_sequences(h)
+  end
+
+  # The hold is what keeps two copies from crossing: the neighbour's copy
+  # of the same LSP, arriving within it, acknowledges ours (7.3.15.1 e 2),
+  # and nothing is sent. Sent at once, the two copies crossed, and a system
+  # with 33 neighbours received one from nearly each (FLOOD_HOLD).
+  def test_a_copy_arriving_within_the_hold_is_not_sent_back
+    h = host(false)
+    flood_version(h, 5)
+    @scheduler.run_until(HOLD / 2)
+    assert_equal :equal, h.receive_lsp(lsp(5))
+    @scheduler.run_until(30)
+    assert_empty sent_sequences(h)
+    assert_equal 0, @scheduler.pending_count
+  end
+
+  # And a copy arriving after it finds ours sent: one crossing, as before.
+  def test_a_copy_arriving_after_the_hold_is_too_late
+    h = host(false)
+    flood_version(h, 5)
+    @scheduler.run_until(HOLD)
+    h.receive_lsp(lsp(5))
+    @scheduler.run_until(30)
+    assert_equal [5], sent_sequences(h)
   end
 
   # Once nothing is flagged the timer stops, with nothing left scheduled.
@@ -529,7 +556,7 @@ class TestUpdateProcess < Minitest::Test
   def test_an_unacknowledged_lsp_is_sent_again
     h = host(false)
     flood_version(h, 5)
-    @scheduler.run_until(10)
+    @scheduler.run_until(10 + HOLD)
     assert_equal [5, 5, 5], sent_sequences(h)
     h.receive_snp(snp(5))
     @scheduler.run_until(30)
@@ -543,7 +570,7 @@ class TestUpdateProcess < Minitest::Test
     flood_version(h, 5)
     @scheduler.run_until(0.2)
     h.receive_snp(snp(5))
-    @scheduler.run_until(5)
+    @scheduler.run_until(5 + HOLD)
     # Sent in LSP ID order, 00cc before 00dd; at 5 s only 00dd goes again.
     assert_equal [5, 3, 3], sent_sequences(h)
   end

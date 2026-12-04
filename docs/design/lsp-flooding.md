@@ -247,9 +247,10 @@ was lost for up to 4.7 s while the next router learnt of the failure,
 and part of that was this hold, at each hop.
 
 - `UpdateProcess#set_srm`, on a point-to-point circuit, schedules
-  `send_srm_lsps` at 0 in an event of its own (`@srm_now`), so LSPs
-  flagged together still go together, whether or not the
-  retransmission timer runs.
+  `send_srm_lsps` after `FLOOD_HOLD`, 0.1 s, in an event of its own
+  (`@srm_now`), so LSPs flagged within the hold go together, whether
+  or not the retransmission timer runs. Why a hold, and not 0, is
+  below.
 - `send_srm_lsps` sends only what is due: a flagged LSP not yet sent on
   the circuit at its sequence, or one whose last send there was
   `lsp_transmission_interval` ago or more. The last send is kept per
@@ -273,9 +274,41 @@ not; the same version flagged again waits; the timer stops; a LAN is
 unchanged), each shown failing with the fix broken. And
 `test/scenario/p2p_flooding_test.rb`, three systems in a line: A
 changes twice 1.05 s apart, the first version unacknowledged on both
-hops when the second is made. The second reaches C 0.01 s, the
-scenario's step, after A made it; with the update process of master,
-3.95 s.
+hops when the second is made. The second reaches C 0.19 s after A made
+it, two holds; with the update process of master, 3.95 s.
+
+**Why a 0.1 s hold, found in CI, 2026-12-04.** As first built, `set_srm`
+sent at 0. CI's `interop (TI-LFA)` job then failed on
+`ti_lfa_too_deep` over SRv6 (`test/interop/frr_srv6_ti_lfa_test.rb`,
+run 47257956044): its hub F, linked to 33 systems, never had its
+adjacencies all Up in 240 s. Its log shows them timing out, "holding
+time of 10 s expired without a hello", and the sampler found it busy
+inside `receive_lsp`, re-encoding received LSPs to check their
+checksum. On master F had all 33 Up within seconds and then waited
+idle. The job had passed on every run of master and of the branches
+since 2026-11-30.
+
+The mechanism, measured on simulated time on the same graph
+(`ti_lfa_too_deep`'s links, 35 systems, hellos every 1 s): when F and
+a neighbour both receive a new LSP at about the same time, each floods
+it to the other. Under the old hold one of the two was still waiting
+on its timer when the other's copy arrived, which acknowledged it, so
+only one copy crossed. Sent at 0, both cross. Receipts of an LSP equal
+to the one held, at F:
+
+| Update process | Duplicates at F | Duplicates, all systems | Stable from |
+| --- | --- | --- | --- |
+| master | 97 | 3105 | 35.0 s |
+| option 2, sent at 0 | 158 | 4039 | 30.0 s |
+| option 2, sent after 0.1 s | 97 | 3136 | 30.2 s |
+| option 2, sent after 0.5 s | 97 | 3136 | 31.0 s |
+
+So 0.1 s gives master's duplicates back and keeps the faster
+convergence. On ospflab, at load 24 to 66 on 6 CPUs, the test failed
+the same way on master and on the branch, so it could not tell them
+apart there (CLAUDE.md records ti_lfa_too_deep losing its adjacencies
+on this machine under load). The hold is a measured choice, not a
+clause: RFC 1142 gives no delay before a first send.
 
 bfd-lab and the TI-LFA bench were not run again for this change.
 

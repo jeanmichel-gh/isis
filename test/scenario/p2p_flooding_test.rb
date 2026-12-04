@@ -4,7 +4,8 @@ require_relative "../test_helper"
 
 # docs/design/lsp-flooding.md, option 2, end to end: three systems in a
 # line on point-to-point links, A, B and C, on simulated time. A new
-# version of A's LSP is sent on each hop at once, so it reaches C within a
+# version of A's LSP is sent on each hop after a 0.1 s hold
+# (UpdateProcess::FLOOD_HOLD), not after the timer, so it reaches C within a
 # second of A generating it, even when the version before it is still
 # awaiting its acknowledgement on every hop.
 #

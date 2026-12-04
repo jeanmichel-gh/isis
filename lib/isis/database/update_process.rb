@@ -23,6 +23,18 @@ module ISIS
   # @area_key, @lsp_transmission_interval, broadcast?, level, transmit,
   # and generators, the originators whose LSPs this system generates.
   module UpdateProcess
+    # How long a point-to-point circuit holds a newly flagged LSP before it
+    # sends it, in seconds. A neighbour that got the same LSP from elsewhere
+    # floods it here at about the same time; within the hold its copy
+    # arrives, clears SRM (7.3.15.1 e 2), and the two copies do not cross on
+    # the wire. Without it, a system with many neighbours on a mesh receives
+    # a copy of each new LSP from nearly every one of them: measured on
+    # simulated time on ti_lfa_too_deep's graph, the hub's duplicate
+    # receipts rose from 97 to 158, and in CI its 33 adjacencies timed out
+    # (docs/design/lsp-flooding.md, "As built"). A circuit or a test may set
+    # @flood_hold.
+    FLOOD_HOLD = 0.1
+
     # What a received LSP does, RFC 1142 clause 7.3.15.1. Returns what
     # happened, or the reason it was refused, as a Symbol.
     def receive_lsp(lsp)
@@ -245,13 +257,13 @@ module ISIS
     # it (clause 7.3.15), and what goes is what is due: each flagged LSP
     # not yet sent on this circuit at its sequence, and each whose last send
     # here was minimumLSPTransmissionInterval ago or more. set_srm calls
-    # this at once, so a new version is never held; while anything is
-    # flagged it runs again when the earliest last send is
-    # minimumLSPTransmissionInterval old, plus the jitter of
-    # retransmission_wait, so an unacknowledged LSP goes again between one
-    # and one and a quarter intervals after its last send, inside the
-    # window clause 7.3.15.5 calls acceptable (docs/design/lsp-flooding.md,
-    # option 2).
+    # this after FLOOD_HOLD, so a new version waits a tenth of a second and
+    # not for the timer; while anything is flagged it runs again when the
+    # earliest last send is minimumLSPTransmissionInterval old, plus the
+    # jitter of retransmission_wait, so an unacknowledged LSP goes again
+    # between one and one and a quarter intervals after its last send,
+    # inside the window clause 7.3.15.5 calls acceptable
+    # (docs/design/lsp-flooding.md, option 2).
     #
     # On a broadcast circuit one goes, and its SRM is cleared, every
     # minimumBroadcastLSPTransmissionInterval (clause 7.3.15.6). The clause
@@ -463,17 +475,17 @@ module ISIS
     end
 
     # RFC 1142 clause 7.3.15: "SRMflag shall never be set for an LSP with
-    # sequence number zero". On a point-to-point circuit the LSP goes at
-    # once, in an event of its own so several flagged together go together,
-    # whether or not the retransmission timer runs; on a broadcast one it
-    # waits its turn on the tick.
+    # sequence number zero". On a point-to-point circuit the LSP goes after
+    # FLOOD_HOLD, in an event of its own so several flagged within the hold
+    # go together, whether or not the retransmission timer runs; on a
+    # broadcast one it waits its turn on the tick.
     def set_srm(entry)
       return if entry.sequence.zero?
 
       entry.srm << @name
       return schedule_srm(0) if broadcast?
 
-      @srm_now ||= @scheduler.after(0) do
+      @srm_now ||= @scheduler.after(@flood_hold || FLOOD_HOLD) do
         @srm_now = nil
         send_srm_lsps
       end
