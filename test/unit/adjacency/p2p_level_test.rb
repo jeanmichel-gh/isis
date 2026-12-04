@@ -58,7 +58,9 @@ class TestP2pLevel < Minitest::Test
 
   # Clause 10.1: the point to point hello timer and the PSNP timer of each
   # level are jittered. A jitter taking a fifth off: hellos every 2.4 s, not
-  # 3, and PSNPs every 1.6 s, not 2 (7.3.15.4 b).
+  # 3, and PSNPs every 1.6 s, not 2 (7.3.15.4 b). The periodic hello is
+  # +start+, which the timer calls; the hello sent at once on coming Up is
+  # not one of them.
   def test_the_hello_and_psnp_timers_are_jittered
     @scheduler = ISIS::Runtime::Scheduler.new(@clock, jitter: ->(base) { base * 0.8 })
     node(:a, [1])
@@ -67,7 +69,7 @@ class TestP2pLevel < Minitest::Test
     hellos = []
     psnps = []
     circuit = @circuits[:a]
-    circuit.define_singleton_method(:send_hello) { |*a, **k| hellos << clock.now; super(*a, **k) }
+    circuit.define_singleton_method(:start) { |*a, **k| hellos << clock.now; super(*a, **k) }
     circuit.level(1).define_singleton_method(:send_psnp) { |*| psnps << clock.now }
     start
     run_for(40)

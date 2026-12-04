@@ -75,6 +75,38 @@ class TestP2pCircuit < Minitest::Test
     assert_equal [%i[down initializing], %i[initializing up]], transitions(@log_b)
   end
 
+  # The side that comes Up sends a hello at once, so the other comes Up
+  # within one exchange and not at its own next hello. Hellos every 3 s:
+  # a starts at 0 and b at 5, so each says Initializing first; a's hello
+  # at 6 brings b Up, and b's hello at once brings a Up by 6.5, where it
+  # waited for b's at 8 before.
+  def test_coming_up_sends_a_hello_at_once
+    @a.start
+    @scheduler.advance(5)
+    @b.start
+    [@a, @b].each(&:poll)
+    run_for(1.5)
+    assert @b.up?
+    assert @a.up?, "a should be Up by b's hello at once, not b's next at 8"
+  end
+
+  # The hello at once is a hello, not a second timer: b still sends one
+  # every 3 s from when it started, at 5, 8, 11 and on, and one more at 6.
+  def test_coming_up_starts_no_second_hello_timer
+    sent = 0
+    tracer = ->(dir, _circuit, pdu, *) { sent += 1 if dir == :sent && pdu.is_a?(ISIS::Pdu::P2pHello) }
+    @b = circuit(B_ID, "00:00:00:00:00:0b", ISIS::Runtime::Log.new(clock: @clock, tracer: tracer), name: "b-eth2")
+    @a.start
+    @scheduler.advance(5)
+    @b.start
+    [@a, @b].each(&:poll)
+    run_for(1.5)
+    assert @b.up?
+    assert_equal 2, sent
+    run_for(30)
+    assert_equal 2 + 10, sent
+  end
+
   # Once up, the hello names the neighbour and its circuit, as RFC 5303
   # section 3.2 asks: f0, 0f, 00 Up, 00000001 our circuit, 00000000000b the
   # neighbour, 00000007 its circuit.
