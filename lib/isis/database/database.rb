@@ -41,6 +41,11 @@ module ISIS
       attr_reader :lsp_id, :lsp, :sequence, :checksum, :srm, :ssn, :hostname
       attr_accessor :timer
 
+      # The sealed copy the update process last sent of this LSP, with the
+      # stored LSP and the lifetime it was made from: [lsp, lifetime, copy]
+      # (UpdateProcess#outgoing).
+      attr_accessor :outgoing
+
       def initialize(lsp_id, clock, database = nil)
         @lsp_id = lsp_id
         @clock = clock

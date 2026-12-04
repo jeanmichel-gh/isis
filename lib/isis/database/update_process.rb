@@ -35,6 +35,20 @@ module ISIS
     # @flood_hold.
     FLOOD_HOLD = 0.1
 
+    # How many LSPs a point-to-point circuit may have sent and not yet had
+    # acknowledged for a new one to go after FLOOD_HOLD. With more, a new
+    # version waits for the retransmission tick, as every LSP did before
+    # option 2, and goes with whatever else is flagged by then. A change
+    # after a quiet spell, the TI-LFA case, finds nothing outstanding and
+    # goes at once. While systems start, each generates a new version a
+    # second or so apart, and sending every one at once on every circuit
+    # put ti_lfa_too_deep's hub, 33 circuits, in a loop of retransmissions
+    # and missed hellos: over 240 s to settle on ospflab where master took
+    # 30 (docs/design/lsp-flooding.md). Our choice, not a clause; RFC 9681
+    # bounds unacknowledged LSPs for the same reason. A circuit or a test
+    # may set @flood_window.
+    FLOOD_WINDOW = 4
+
     # What a received LSP does, RFC 1142 clause 7.3.15.1. Returns what
     # happened, or the reason it was refused, as a Symbol.
     def receive_lsp(lsp)
@@ -306,10 +320,9 @@ module ISIS
     # of a sequence already sent is a new version too. The slack absorbs
     # floating point in the clock's arithmetic, not a policy.
     def srm_due?(entry)
-      at, sequence, purged = @srm_sent[entry.lsp_id]
-      return true unless at && sequence == entry.sequence && purged == entry.purged?
+      return true unless sent_as_held?(entry)
 
-      @scheduler.now - at >= @lsp_transmission_interval - 1e-6
+      @scheduler.now - @srm_sent[entry.lsp_id].first >= @lsp_transmission_interval - 1e-6
     end
 
     # How long until the tick that retransmits the earliest of +flagged+,
@@ -327,7 +340,10 @@ module ISIS
     end
 
     # The copy of +entry+'s LSP that goes out now, its lifetime counted
-    # down. A purge this system started holds the header alone, and with an
+    # down, sealed (Pdu::Lsp#seal) and kept on the entry, so every circuit
+    # that sends it within the same second of lifetime sends the same
+    # octets, encoded once per stored version: a later second's copy is
+    # those octets with the lifetime written in (Pdu::Lsp#with_lifetime). A purge this system started holds the header alone, and with an
     # area key it goes out with TLV 10 (RFC 5304 section 2: purges "MUST
     # remove the body of the LSP and add the authentication TLV").
     def outgoing(entry)
@@ -339,9 +355,19 @@ module ISIS
         return lsp
       end
 
-      lsp = Pdu::Lsp.new(entry.lsp)
-      lsp.lifetime = [entry.remaining_lifetime - 1, 0].max
-      lsp
+      lifetime = [entry.remaining_lifetime - 1, 0].max
+      lsp, at, copy = entry.outgoing
+      return copy if lsp.equal?(entry.lsp) && at == lifetime
+
+      if lsp.equal?(entry.lsp)
+        copy = copy.with_lifetime(lifetime)
+      else
+        copy = Pdu::Lsp.new(entry.lsp)
+        copy.lifetime = lifetime
+        copy.seal
+      end
+      entry.outgoing = [entry.lsp, lifetime, copy]
+      copy
     end
 
     # Clause 7.3.16.4 a 1: a purge of an LSP not held is acknowledged on
@@ -477,18 +503,41 @@ module ISIS
     # RFC 1142 clause 7.3.15: "SRMflag shall never be set for an LSP with
     # sequence number zero". On a point-to-point circuit the LSP goes after
     # FLOOD_HOLD, in an event of its own so several flagged within the hold
-    # go together, whether or not the retransmission timer runs; on a
-    # broadcast one it waits its turn on the tick.
+    # go together, whether or not the retransmission timer runs, unless
+    # FLOOD_WINDOW LSPs await their acknowledgement here; on a broadcast one
+    # it waits its turn on the tick.
     def set_srm(entry)
       return if entry.sequence.zero?
 
       entry.srm << @name
       return schedule_srm(0) if broadcast?
 
-      @srm_now ||= @scheduler.after(@flood_hold || FLOOD_HOLD) do
+      flood_soon
+    end
+
+    # Starts the hold, after which send_srm_lsps sends what is due here,
+    # unless it runs already or FLOOD_WINDOW LSPs await acknowledgement.
+    def flood_soon
+      return if @srm_now || unacknowledged >= (@flood_window || FLOOD_WINDOW)
+
+      @srm_now = @scheduler.after(@flood_hold || FLOOD_HOLD) do
         @srm_now = nil
         send_srm_lsps
       end
+    end
+
+    # The LSPs flagged here that went out at the version held and await
+    # their acknowledgement.
+    def unacknowledged
+      return 0 if @srm_sent.nil? || @srm_sent.empty?
+
+      @database.entries.count { |e| e.srm.include?(@name) && sent_as_held?(e) }
+    end
+
+    # Whether +entry+ last went out here at the version held.
+    def sent_as_held?(entry)
+      at, sequence, purged = @srm_sent&.[](entry.lsp_id)
+      !at.nil? && sequence == entry.sequence && purged == entry.purged?
     end
 
     # The wait before the next scan of SRM. On a broadcast circuit it is
@@ -526,7 +575,10 @@ module ISIS
       return if broadcast?
 
       @srm_sent&.delete(entry.lsp_id)
-      return if @srm_timer.nil? || @database.entries.any? { |e| e.srm.include?(@name) }
+      flagged = @database.entries.select { |e| e.srm.include?(@name) }
+      # An acknowledgement may make room for a version the window held.
+      flood_soon if flagged.any? { |e| !sent_as_held?(e) }
+      return if @srm_timer.nil? || !flagged.empty?
 
       @srm_timer.cancel
       @srm_timer = nil

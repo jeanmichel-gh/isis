@@ -403,6 +403,24 @@ class TestUpdateProcess < Minitest::Test
     e
   end
 
+  # Every send of an LSP in the same second of its lifetime is the same
+  # sealed copy, encoded once, whichever circuit sends it; a second later
+  # it is a new copy, its lifetime one less.
+  def test_one_sealed_copy_per_second_of_lifetime
+    h = host(false)
+    e = flood_version(h, 5)
+    first = h.send(:outgoing, e)
+    assert first.sealed?
+    assert_same first, h.send(:outgoing, e)
+    other = host(false, name: "h-eth1", database: h.database)
+    assert_same first, other.send(:outgoing, e)
+    @scheduler.run_until(1)
+    later = h.send(:outgoing, e)
+    refute_same first, later
+    assert_equal first.lifetime - 1, later.lifetime
+    assert_equal first.to_shex.sub(/\A(.{20}).{4}/, ""), later.to_shex.sub(/\A(.{20}).{4}/, "")
+  end
+
   def sent_sequences(h)
     h.sent.select { _1.is_a?(ISIS::Pdu::Lsp) }.map(&:sequence)
   end
@@ -430,6 +448,32 @@ class TestUpdateProcess < Minitest::Test
     flood_version(h, 6)
     @scheduler.run_until(1.5 + HOLD)
     assert_equal [5, 6], sent_sequences(h)
+  end
+
+  # UpdateProcess::FLOOD_WINDOW: with that many LSPs sent here and not
+  # acknowledged, a new one waits for the retransmission tick, as before
+  # option 2; once an acknowledgement brings the count under it, a new
+  # one goes after the hold again.
+  def test_a_new_lsp_waits_for_the_tick_while_the_window_is_full
+    window = ISIS::UpdateProcess::FLOOD_WINDOW
+    h = host(false)
+    ids = (1..window + 1).map { format("0000.0000.%04x.00-00", 0x100 + _1) }
+    pdu = ->(id, seq = 1) { ISIS::Pdu::Lsp.new(level: 1, lsp_id: id, lifetime: 1200, sequence: seq, tlvs: []) }
+    ids.first(window).each { |id| h.flood(h.database.entry(pdu.(id).lsp_id).store(pdu.(id))) }
+    @scheduler.run_until(HOLD)
+    assert_equal window, h.sent.count { _1.is_a?(ISIS::Pdu::Lsp) }
+
+    last = pdu.(ids.last)
+    h.flood(h.database.entry(last.lsp_id).store(last))
+    @scheduler.run_until(1)
+    assert_equal window, h.sent.count { _1.is_a?(ISIS::Pdu::Lsp) }, "held for the tick"
+
+    first = pdu.(ids.first)
+    ack = ISIS::Tlv::LspEntries::Entry.new(1200, first.lsp_id, first.sequence, first.checksum)
+    h.receive_snp(ISIS::Pdu::Psnp.new(level: 1, source_id: "0000.0000.000b.00",
+                                      tlvs: [ISIS::Tlv::LspEntries.new([ack])]))
+    @scheduler.run_until(1 + HOLD)
+    assert_equal [last.lsp_id], h.sent.select { _1.is_a?(ISIS::Pdu::Lsp) }.drop(window).map(&:lsp_id)
   end
 
   # Another LSP too, not only a new version of the one awaiting its
