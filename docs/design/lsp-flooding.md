@@ -310,7 +310,48 @@ apart there (CLAUDE.md records ti_lfa_too_deep losing its adjacencies
 on this machine under load). The hold is a measured choice, not a
 clause: RFC 1142 gives no delay before a first send.
 
-bfd-lab and the TI-LFA bench were not run again for this change.
+**Why the hold made TI-LFA's convergence worse, and the fix in
+`Router#step`, 2026-12-04.** The TI-LFA bench (`test/bench/ti_lfa_convergence.rb`)
+on ospflab, step 2c's session, #179 at bcde1db against master at
+0020ff6, 5 runs each: with BFD and no extra prefixes A's traffic was lost
+3.4 to 5.3 s against master's 0.64 to 0.91, and with BFD and carrier loss
+at 1000 prefixes 0.85 to 8.4 s against 0.07 to 0.21. S rewrote its routes
+within milliseconds on both; A took the repair path seconds later, so
+the micro-loop between them lasted longer.
+
+The cause was not in the update process. With isisd at debug
+(`ISISD_DEBUG=1`, `test/support/topology_lab.rb`), S generated its new
+LSP 2 ms after BFD went Down and sent it to A 3.0 s later. In between,
+S logged "not IS-IS LLC, ignored" on toA about 200 000 times: the
+repair had moved the bench's 4000 datagrams a second onto that link, and
+the raw socket takes every frame on it. `Router#step` read frames until
+none was waiting, which with traffic on the link is never, so
+`run_due` did not run and the 0.1 s hold timer waited for a pause in the
+traffic. On master `set_srm` started a timer due at once, which ran on the
+next turn, before the traffic reached toA; but master's hellos and
+retransmissions starve the same way, which is why it flaps too.
+
+So `Router#step` now gives each interface at most its share of the wait
+(0.05 s in isisd) to read frames, then lets the timers run.
+`test_traffic_on_a_link_does_not_hold_the_timers_back` in
+`test/unit/router_test.rb` holds it: an IPv4 frame every millisecond for
+3 s on A's link, and A's new LSP must reach B within 0.5 s. Without the
+fix B does not get it until the traffic stops.
+
+Measured again on ospflab with the bench, 2026-12-04, load 1.6 to 4.9 on
+6 CPUs, each build 5 runs per set, the two builds minutes apart; lost
+traffic in seconds, min to max:
+
+| Set | #179 with the fix | master 0020ff6 |
+| --- | --- | --- |
+| BFD, no extra prefixes | 0.81 to 1.05, 0 flaps | 0.64 to 13.4; one run with other adjacencies flapping |
+| BFD, 1000 prefixes | 0.98 to 1.17, 0 flaps | 0.84 to 1.18, 0 flaps |
+| BFD and carrier loss, 1000 prefixes | 0.12 to 0.19, 0 flaps | 0.56 to 17.8; 3 of 5 runs with flaps |
+
+With BFD alone the two are level, master up to 0.15 s ahead in its best
+runs, which is about the hold at S. With carrier loss #179 is ahead, and
+no run of it saw an adjacency flap elsewhere. The raw results are in
+`~/tilfa-2c-results-2026-12-04` on ospflab.
 
 ## Work for option 2, as it was written
 

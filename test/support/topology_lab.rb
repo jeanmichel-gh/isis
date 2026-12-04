@@ -16,8 +16,8 @@ require_relative "frr_lab"
 # index N, and has the SRGB 16000 + 1000 N. The PLR runs TI-LFA on its
 # interface to the failure's neighbor, as isisd or as FRR's isisd. isisd
 # logs at info, not debug: 33 of them logging every PDU in hex starve two
-# CPUs. Needs
-# what FrrLab needs; the tests that use it run only with ISIS_FRR=1.
+# CPUs; ISISD_DEBUG=1 in the environment gives each -d, for a small lab.
+# Needs what FrrLab needs; the tests that use it run only with ISIS_FRR=1.
 #
 #   lab = TopologyLab.new("t1", :ti_lfa_figure_1, plr: :frr).start
 #   lab.wait_for { lab.plr_backup }
@@ -485,7 +485,7 @@ class TopologyLab
     file = File.join(@dir, "#{name}.yml")
     File.write(file, isisd_config(name).to_yaml)
     @pids[name] = Process.spawn("ip", "netns", "exec", ns(name), RbConfig.ruby, "#{ROOT}/exe/isisd", "-c", file,
-                                "-s", socket(name), "-l", "-", %i[out err] => File.join(@dir, "#{name}.log"))
+                                "-s", socket(name), "-l", "-", *(ENV["ISISD_DEBUG"] ? ["-d"] : []), %i[out err] => File.join(@dir, "#{name}.log"))
   end
 
   # The isisd file of +name+, as a Hash.

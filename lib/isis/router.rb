@@ -359,16 +359,28 @@ module ISIS
     # goes to every circuit on its interface; each takes its own level's.
     # Carrier is read first, so a frame queued before the link went is not
     # taken for a neighbour still there.
+    #
+    # Each interface reads frames for at most its share of +wait+, then the
+    # turn ends and the timers run. The socket takes every frame on the
+    # link, IP and MPLS traffic included, so a link carrying traffic always
+    # has one waiting: reading until none is left kept the timers from
+    # running for as long as the traffic lasted. Measured on ospflab,
+    # 2026-12-04: a TI-LFA repair put 4000 datagrams a second on S's link
+    # to A, and S's new LSP, held 0.1 s (UpdateProcess::FLOOD_HOLD), went
+    # out 3 to 6 s late.
     def step(wait: 0.1)
       poll_carrier
       @scheduler.run_due
       due = @scheduler.next_due
       wait = (due - @clock.now).clamp(0.0, wait) if due
-      slice = @interfaces.empty? ? 0 : wait / @interfaces.size
+      share = @interfaces.empty? ? 0 : wait / @interfaces.size
+      slice = share
       @interfaces.each do |i|
+        until_time = @clock.now + share
         while (frame = i.transport.receive(timeout: slice))
           i.each_circuit { |c| c.receive_frame(frame) }
           slice = 0
+          break if @clock.now > until_time
         end
       end
       @scheduler.run_due

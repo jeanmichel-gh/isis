@@ -1876,7 +1876,13 @@ only what was last sent that long ago, so a retransmission comes 5 to
 stops when nothing is flagged (#127), and a LAN is unchanged.
 `test/scenario/p2p_flooding_test.rb`: on three systems in a line, a
 second change made while the first is unacknowledged reaches the far
-end in 0.19 s, where it took 3.95 s.
+end in 0.19 s, where it took 3.95 s. The hold first made TI-LFA's bench
+worse, because `Router#step` read frames until none was waiting, and a
+link carrying traffic always has one, so no timer ran while the traffic
+lasted. Each interface now reads for at most its share of the turn's
+wait. Measured on ospflab, 5 runs a set: with BFD alone, about level
+with master; with BFD and carrier loss at 1000 prefixes, 0.12 to 0.19 s
+lost against master's 0.56 to 17.8 (`docs/design/lsp-flooding.md`).
 
 **Left around it:**
 
