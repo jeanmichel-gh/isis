@@ -1,8 +1,8 @@
 # When isisd sends an LSP on a point-to-point circuit
 
 Status: approved by the owner 2026-11-22: option 1, for the beta, built
-in #127. Option 2 may be preferred over time. "Decisions" at the end records
-the answers.
+in #127. Option 2 chosen by the owner 2026-12-04, after TI-LFA step 2c's
+measurement, and built. "Decisions" at the end records the answers.
 
 ## The problem
 
@@ -240,7 +240,46 @@ on a point-to-point circuit is flagged. Measured against FRR 10.5.1 with
 the script above, 2026-11-22, one run at a load average of 58 on 6 CPUs:
 the second LSP went 27 ms after it was made, where it waited 3.5 s.
 
-## Work for option 2, if chosen later
+Option 2, 2026-12-04, chosen by the owner after the TI-LFA step 2c
+measurement (#177, `docs/ti-lfa.md`, "Convergence, measured for step
+2c"): the point of local repair converged in milliseconds, but traffic
+was lost for up to 4.7 s while the next router learnt of the failure,
+and part of that was this hold, at each hop.
+
+- `UpdateProcess#set_srm`, on a point-to-point circuit, schedules
+  `send_srm_lsps` at 0 in an event of its own (`@srm_now`), so LSPs
+  flagged together still go together, whether or not the
+  retransmission timer runs.
+- `send_srm_lsps` sends only what is due: a flagged LSP not yet sent on
+  the circuit at its sequence, or one whose last send there was
+  `lsp_transmission_interval` ago or more. The last send is kept per
+  LSP on the circuit, with its sequence and whether it was a purge;
+  `clear_srm` forgets it. A new version, or a purge of a sequence
+  already sent, is due at once. The same version flagged again, as a
+  CSNP that crossed it does, waits for the tick.
+- The tick is `schedule_srm(lsp_transmission_interval)`, one per
+  circuit, set while anything is flagged; it still stops when nothing
+  is (option 1). So a retransmission comes between 5 and 10 s after the
+  send before it, the window 7.3.15.5 allows.
+- A LAN is unchanged: its path is `send_srm_lsps_broadcast`, the code
+  it had.
+- No flag. A test that wants the old hold replaces `set_srm` on one
+  circuit's update process.
+
+Tests: `test/unit/database/update_process_test.rb` on the manual clock
+(a new LSP while the timer runs goes at once; an unacknowledged one
+goes again 5 to 10 s after its last send; an acknowledged one does
+not; the same version flagged again waits; the timer stops; a LAN is
+unchanged), each shown failing with the fix broken. And
+`test/scenario/p2p_flooding_test.rb`, three systems in a line: A
+changes twice 1.05 s apart, the first version unacknowledged on both
+hops when the second is made. The second reaches C 0.01 s, the
+scenario's step, after A made it; with the update process of master,
+3.95 s.
+
+bfd-lab and the TI-LFA bench were not run again for this change.
+
+## Work for option 2, as it was written
 
 1. `UpdateProcess`: the last send per LSP and circuit, `set_srm` sending
    at once on a point-to-point circuit, the tick sending only what is
@@ -265,6 +304,10 @@ enough is enough for now, better is the enemy of good."
 2. to 4. Not taken up for now: a LAN keeps its 33 ms tick,
    `lsp_transmission_interval` stays out of `isisd.yml`, and isisd's
    PSNP timing is unchanged.
+
+The owner, 2026-12-04, after TI-LFA step 2c's measurement (#177): option
+2, after the carrier-loss adjacency fix. Built the same day; see "As
+built".
 
 ## Open questions, as first asked
 

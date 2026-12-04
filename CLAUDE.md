@@ -193,7 +193,7 @@ it. At least these:
 | Transmission | hands PDUs to the circuit's transport |
 | Hello generation | builds and sends hellos at the configured interval |
 | LSP origination | builds this system's LSPs from configuration and state |
-| Flooding | SRM and SSN handling, retransmission, CSNP and PSNP exchange |
+| Flooding | SRM and SSN handling, a new LSP sent at once and retransmitted on the circuit's timer, CSNP and PSNP exchange |
 | Receive policy | decides what a received PDU may change |
 | SPF | computes routes when a database changes |
 | Route installation | hands route operations to a forwarding adapter |
@@ -1859,6 +1859,21 @@ whose next hello carries it. A neighbour's route is then replaced, since its adj
 the address. A route the adapter refused for any other reason is still
 not retried until it changes (`Spf::Decision#install`).
 
+**Done in the core, 2026-12-04:** an LSP is not held on a point to
+point circuit (`docs/design/lsp-flooding.md`, option 2). TI-LFA step
+2c's measurement (#177) found traffic lost for up to 4.7 s after the
+point of local repair had converged in milliseconds, partly because a
+new LSP flagged while another awaited its acknowledgement waited up to
+5 s for the circuit's timer, at each hop. Now `set_srm` sends a new
+version at once, the update process keeps the last send of each LSP on
+the circuit, and the tick every minimumLSPTransmissionInterval sends
+only what was last sent that long ago, so a retransmission comes 5 to
+10 s after the send before it (RFC 1142 7.3.15.5). The timer still
+stops when nothing is flagged (#127), and a LAN is unchanged.
+`test/scenario/p2p_flooding_test.rb`: on three systems in a line, a
+second change made while the first is unacknowledged reaches the far
+end in 0.01 s, the scenario's step, where it took 3.95 s.
+
 **Left around it:**
 
 * The bgp-ls-export gate on the VM, the 16 grid nodes, is not verified.
@@ -1945,7 +1960,7 @@ clause 7.3.15's update process on `lib/isis/database/database.rb`, the
 Level 1 database with per circuit SRM and SSN flags: a CSNP when the
 adjacency comes up, PSNPs every partialSNPInterval for what SSN marks,
 LSPs with SRM set sent every minimumLSPTransmissionInterval until
-acknowledged, and the LSP and SNP receipt rules of 7.3.15.1 and 7.3.15.2.
+acknowledged (a new one at once since 2026-12-04), and the LSP and SNP receipt rules of 7.3.15.1 and 7.3.15.2.
 `lib/isis/database/originator.rb` builds this system's Level 1 LSP from
 configuration and the circuits' adjacencies, with TLVs 1, 129 and 132,
 and 22 and 135, or 2 and 128, or all four, as its metric style says: generated at sequence 1 on start, again on an adjacency Up or

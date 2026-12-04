@@ -11,7 +11,7 @@ class TestUpdateProcess < Minitest::Test
   class Host
     include ISIS::UpdateProcess
 
-    attr_reader :database, :sent
+    attr_reader :database, :sent, :sent_at
     attr_accessor :area_key, :generators
 
     def initialize(broadcast:, scheduler:, log:, name: "h-eth0", database: nil)
@@ -26,6 +26,7 @@ class TestUpdateProcess < Minitest::Test
       @generators = []
       @lsp_transmission_interval = 5
       @sent = []
+      @sent_at = []
     end
 
     def broadcast?
@@ -43,6 +44,7 @@ class TestUpdateProcess < Minitest::Test
 
     def transmit(pdu)
       @sent << pdu
+      @sent_at << [pdu, @scheduler.now]
       pdu
     end
   end
@@ -416,17 +418,109 @@ class TestUpdateProcess < Minitest::Test
     assert_equal [5, 6], sent_sequences(h)
   end
 
-  # Before the acknowledgement it still waits for the timer: option 2 of
-  # the design would send it at once.
-  def test_a_new_lsp_before_the_acknowledgement_waits_for_the_timer
+  # docs/design/lsp-flooding.md, option 2: a new version goes at once,
+  # even while the first awaits its acknowledgement and the timer runs.
+  # Under option 1 alone it waited to 5 s, the timer's next tick.
+  def test_a_new_lsp_while_the_timer_runs_goes_at_once
     h = host(false)
     flood_version(h, 5)
     @scheduler.run_until(1.5)
     flood_version(h, 6)
+    @scheduler.run_until(1.5)
+    assert_equal [5, 6], sent_sequences(h)
+  end
+
+  # Another LSP too, not only a new version of the one awaiting its
+  # acknowledgement.
+  def test_another_lsp_while_the_timer_runs_goes_at_once
+    h = host(false)
+    flood_version(h, 5)
+    @scheduler.run_until(1.5)
+    h.flood(h.database.entry(other_lsp.lsp_id).store(other_lsp))
+    @scheduler.run_until(1.5)
+    assert_equal [5, 3], sent_sequences(h)
+  end
+
+  def other_lsp
+    ISIS::Pdu::Lsp.new(level: 1, lsp_id: "0000.0000.00dd.00-00", lifetime: 1200, sequence: 3,
+                       tlvs: [ISIS::Tlv::AreaAddresses.new("49.0001")])
+  end
+
+  # The times, from the circuit's clock, at which +h+ sent each LSP.
+  def send_times(h, lsp_id)
+    h.sent_at.select { |pdu, _| pdu.is_a?(ISIS::Pdu::Lsp) && pdu.lsp_id == lsp_id }.map(&:last)
+  end
+
+  # Clause 7.3.15.5: "Any technique which ensures the interval will be
+  # between minimumLSPTransmissionInterval and 2 *
+  # minimumLSPTransmissionInterval is acceptable." One LSP sent at 0, the
+  # tick's phase, and one at 3, out of it: each goes again 5 s after its
+  # last send, here with no jitter, never sooner, since the tick runs when
+  # the earliest last send is an interval old. The one at 3 goes at 8, not
+  # at the tick at 5 that sends the other.
+  def test_an_unacknowledged_lsp_goes_again_between_one_and_two_intervals
+    h = host(false)
+    flood_version(h, 5)
+    @scheduler.run_until(3)
+    h.flood(h.database.entry(other_lsp.lsp_id).store(other_lsp))
+    @scheduler.run_until(40)
+    [lsp.lsp_id, other_lsp.lsp_id].each do |id|
+      times = send_times(h, id)
+      assert_operator times.size, :>=, 4
+      times.each_cons(2) { |a, b| assert_in_delta 5.0, b - a, 1e-9, "#{times.inspect}" }
+    end
+    assert_equal [3.0, 8.0, 13.0], send_times(h, other_lsp.lsp_id).first(3)
+  end
+
+  # SRM set again for a version sent less than an interval ago, as a CSNP
+  # that crossed the LSP on the wire does (7.3.15.2 c), is a
+  # retransmission: it waits for the tick.
+  def test_the_same_version_flagged_again_waits_for_the_tick
+    h = host(false)
+    e = flood_version(h, 5)
+    @scheduler.run_until(1)
+    h.flood(e)
     @scheduler.run_until(4.9)
     assert_equal [5], sent_sequences(h)
     @scheduler.run_until(5)
+    assert_equal [5, 5], sent_sequences(h)
+  end
+
+  # A version sent at once and then acknowledged is not sent again.
+  def test_an_acknowledged_new_version_is_not_sent_again
+    h = host(false)
+    flood_version(h, 5)
+    @scheduler.run_until(1.5)
+    flood_version(h, 6)
+    @scheduler.run_until(1.7)
+    h.receive_snp(snp(6))
+    @scheduler.run_until(30)
     assert_equal [5, 6], sent_sequences(h)
+  end
+
+  # Once nothing is flagged the timer stops, with nothing left scheduled.
+  def test_the_timer_stops_when_nothing_is_flagged
+    h = host(false)
+    flood_version(h, 5)
+    @scheduler.run_until(7)
+    assert_equal 1, @scheduler.pending_count
+    h.receive_snp(snp(5))
+    assert_equal 0, @scheduler.pending_count
+  end
+
+  # A LAN is unchanged: one LSP per tick, SRM cleared as each goes, so two
+  # flagged together go one tick apart, and nothing goes again.
+  def test_a_lan_still_sends_one_lsp_per_tick
+    h = host(true)
+    flood_version(h, 5)
+    h.flood(h.database.entry(other_lsp.lsp_id).store(other_lsp))
+    @scheduler.run_until(4.9)
+    assert_equal [5], sent_sequences(h)
+    @scheduler.run_until(5)
+    assert_equal [5, 3], sent_sequences(h)
+    @scheduler.run_until(30)
+    assert_equal [5, 3], sent_sequences(h)
+    assert_equal 0, @scheduler.pending_count
   end
 
   # An LSP nobody acknowledges is still sent again every
@@ -445,9 +539,7 @@ class TestUpdateProcess < Minitest::Test
   # The timer stops only when nothing at all is flagged on the circuit.
   def test_the_timer_runs_while_another_lsp_is_flagged
     h = host(false)
-    other = ISIS::Pdu::Lsp.new(level: 1, lsp_id: "0000.0000.00dd.00-00", lifetime: 1200, sequence: 3,
-                               tlvs: [ISIS::Tlv::AreaAddresses.new("49.0001")])
-    h.flood(h.database.entry(other.lsp_id).store(other))
+    h.flood(h.database.entry(other_lsp.lsp_id).store(other_lsp))
     flood_version(h, 5)
     @scheduler.run_until(0.2)
     h.receive_snp(snp(5))
