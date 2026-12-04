@@ -1,8 +1,8 @@
 # When isisd sends an LSP on a point-to-point circuit
 
 Status: approved by the owner 2026-11-22: option 1, for the beta, built
-in #127. Option 2 may be preferred over time. "Decisions" at the end records
-the answers.
+in #127. Option 2 chosen by the owner 2026-12-04, after TI-LFA step 2c's
+measurement, and built. "Decisions" at the end records the answers.
 
 ## The problem
 
@@ -240,7 +240,168 @@ on a point-to-point circuit is flagged. Measured against FRR 10.5.1 with
 the script above, 2026-11-22, one run at a load average of 58 on 6 CPUs:
 the second LSP went 27 ms after it was made, where it waited 3.5 s.
 
-## Work for option 2, if chosen later
+Option 2, 2026-12-04, chosen by the owner after the TI-LFA step 2c
+measurement (#177, `docs/ti-lfa.md`, "Convergence, measured for step
+2c"): the point of local repair converged in milliseconds, but traffic
+was lost for up to 4.7 s while the next router learnt of the failure,
+and part of that was this hold, at each hop.
+
+- `UpdateProcess#set_srm`, on a point-to-point circuit, schedules
+  `send_srm_lsps` after `FLOOD_HOLD`, 0.1 s, in an event of its own
+  (`@srm_now`), so LSPs flagged within the hold go together, whether
+  or not the retransmission timer runs. Why a hold, and not 0, is
+  below.
+- `send_srm_lsps` sends only what is due: a flagged LSP not yet sent on
+  the circuit at its sequence, or one whose last send there was
+  `lsp_transmission_interval` ago or more. The last send is kept per
+  LSP on the circuit, with its sequence and whether it was a purge;
+  `clear_srm` forgets it. A new version, or a purge of a sequence
+  already sent, is due at once. The same version flagged again, as a
+  CSNP that crossed it does, waits for the tick.
+- The tick is one timer per circuit, set while anything is flagged; it
+  still stops when nothing is (option 1). As first built it ran every
+  `lsp_transmission_interval`, so a retransmission came 5 to 10 s after
+  the send before it. Rebased on master's jitter (390ca36, 2026-12-04),
+  it runs when the earliest last send is an interval old, plus
+  `retransmission_wait`'s jitter, which lengthens it by up to a quarter:
+  5 to 6.25 s, as master has it, inside the window 7.3.15.5 allows.
+- A LAN is unchanged: its path is `send_srm_lsps_broadcast`, the code
+  it had.
+- No flag. A test that wants the old hold replaces `set_srm` on one
+  circuit's update process.
+
+Tests: `test/unit/database/update_process_test.rb` on the manual clock
+(a new LSP while the timer runs goes at once; an unacknowledged one
+goes again an interval after its last send; an acknowledged one does
+not; the same version flagged again waits; the timer stops; a LAN is
+unchanged), each shown failing with the fix broken. And
+`test/scenario/p2p_flooding_test.rb`, three systems in a line: A
+changes twice 1.05 s apart, the first version unacknowledged on both
+hops when the second is made. The second reaches C 0.19 s after A made
+it, two holds; with the update process of master, 3.95 s.
+
+**Why a 0.1 s hold, found in CI, 2026-12-04.** As first built, `set_srm`
+sent at 0. CI's `interop (TI-LFA)` job then failed on
+`ti_lfa_too_deep` over SRv6 (`test/interop/frr_srv6_ti_lfa_test.rb`,
+run 47257956044): its hub F, linked to 33 systems, never had its
+adjacencies all Up in 240 s. Its log shows them timing out, "holding
+time of 10 s expired without a hello", and the sampler found it busy
+inside `receive_lsp`, re-encoding received LSPs to check their
+checksum. On master F had all 33 Up within seconds and then waited
+idle. The job had passed on every run of master and of the branches
+since 2026-11-30.
+
+The mechanism, measured on simulated time on the same graph
+(`ti_lfa_too_deep`'s links, 35 systems, hellos every 1 s): when F and
+a neighbour both receive a new LSP at about the same time, each floods
+it to the other. Under the old hold one of the two was still waiting
+on its timer when the other's copy arrived, which acknowledged it, so
+only one copy crossed. Sent at 0, both cross. Receipts of an LSP equal
+to the one held, at F:
+
+| Update process | Duplicates at F | Duplicates, all systems | Stable from |
+| --- | --- | --- | --- |
+| master | 97 | 3105 | 35.0 s |
+| option 2, sent at 0 | 158 | 4039 | 30.0 s |
+| option 2, sent after 0.1 s | 97 | 3136 | 30.2 s |
+| option 2, sent after 0.5 s | 97 | 3136 | 31.0 s |
+
+So 0.1 s gives master's duplicates back and keeps the faster
+convergence. On ospflab, at load 24 to 66 on 6 CPUs, the test failed
+the same way on master and on the branch, so it could not tell them
+apart there (CLAUDE.md records ti_lfa_too_deep losing its adjacencies
+on this machine under load). The hold is a measured choice, not a
+clause: RFC 1142 gives no delay before a first send.
+
+**Why the hold made TI-LFA's convergence worse, and the fix in
+`Router#step`, 2026-12-04.** The TI-LFA bench (`test/bench/ti_lfa_convergence.rb`)
+on ospflab, step 2c's session, #179 at bcde1db against master at
+0020ff6, 5 runs each: with BFD and no extra prefixes A's traffic was lost
+3.4 to 5.3 s against master's 0.64 to 0.91, and with BFD and carrier loss
+at 1000 prefixes 0.85 to 8.4 s against 0.07 to 0.21. S rewrote its routes
+within milliseconds on both; A took the repair path seconds later, so
+the micro-loop between them lasted longer.
+
+The cause was not in the update process. With isisd at debug
+(`ISISD_DEBUG=1`, `test/support/topology_lab.rb`), S generated its new
+LSP 2 ms after BFD went Down and sent it to A 3.0 s later. In between,
+S logged "not IS-IS LLC, ignored" on toA about 200 000 times: the
+repair had moved the bench's 4000 datagrams a second onto that link, and
+the raw socket takes every frame on it. `Router#step` read frames until
+none was waiting, which with traffic on the link is never, so
+`run_due` did not run and the 0.1 s hold timer waited for a pause in the
+traffic. On master `set_srm` started a timer due at once, which ran on the
+next turn, before the traffic reached toA; but master's hellos and
+retransmissions starve the same way, which is why it flaps too.
+
+So `Router#step` now reads each interface for at most
+`Router::FRAMES_PER_TURN`, 256 frames, then the next, then lets the timers
+run. As first built it gave each interface a share of the wait instead,
+0.05 s over the interfaces; on ti_lfa_too_deep's hub, 34 interfaces, that
+was 1.5 ms each, less than an LSP takes to read, and every turn also
+polls each empty interface for about a millisecond, so F read the same
+frames in many more turns and lost its adjacencies (below). A count of
+frames binds only under a stream of traffic.
+`test_traffic_on_a_link_does_not_hold_the_timers_back` in
+`test/unit/router_test.rb` holds it: an IPv4 frame every millisecond for
+3 s on A's link, and A's new LSP must reach B within 0.5 s. Without the
+fix B does not get it until the traffic stops.
+
+Measured again on ospflab with the bench, with the share of the wait,
+2026-12-04, load 1.6 to 4.9 on
+6 CPUs, each build 5 runs per set, the two builds minutes apart; lost
+traffic in seconds, min to max:
+
+| Set | #179 with the fix | master 0020ff6 |
+| --- | --- | --- |
+| BFD, no extra prefixes | 0.81 to 1.05, 0 flaps | 0.64 to 13.4; one run with other adjacencies flapping |
+| BFD, 1000 prefixes | 0.98 to 1.17, 0 flaps | 0.84 to 1.18, 0 flaps |
+| BFD and carrier loss, 1000 prefixes | 0.12 to 0.19, 0 flaps | 0.56 to 17.8; 3 of 5 runs with flaps |
+
+With BFD alone the two are level, master up to 0.15 s ahead in its best
+runs, which is about the hold at S. With carrier loss #179 is ahead, and
+no run of it saw an adjacency flap elsewhere. The raw results are in
+`~/tilfa-2c-results-2026-12-04` on ospflab. The bench was not run again
+with the count of frames: ospflab's load was 50 to 70 from other work.
+
+**ti_lfa_too_deep, CI run 47280240661, 2026-12-04.** At 44e8995 the hub F
+kept 10 and 14 of its 33 adjacencies where master settles. On ospflab
+master settled in 28 to 40 s, six runs out of six, and the branch took
+150 to 470 s or failed. Two causes, found by capturing F's links and
+sampling its stack (isisd's SIGUSR1):
+
+- The share of the wait in `Router#step`, above. With master's
+  `Router#step` and the two changes below, the test settled in 22 and
+  29 s, at load 19 to 23.
+- Sending each new version at once on every circuit. In its first 50 s F
+  sent about 4400 LSPs, against master's 1410, the same version up to
+  seven times on one circuit, and made 20 versions of its own LSP
+  against 3: acknowledgements came late, LSPs went again, hellos were
+  missed, adjacencies flapped, and each flap made new versions. Most of
+  F's stack samples were in `outgoing` and `transmit`, encoding one LSP
+  once per circuit, five times over for each.
+
+So two changes in the update process:
+
+- **One sealed copy per LSP and second of lifetime.** `outgoing` keeps
+  on the entry a copy encoded once (`Pdu::Lsp#seal`), which every circuit
+  sends within that second, and ages it by writing the lifetime into its
+  octets (`Pdu::Lsp#with_lifetime`), which neither the checksum nor an
+  RFC 5304 digest covers.
+- **A window of unacknowledged LSPs.** A circuit sends a new version
+  after the hold only while fewer than `UpdateProcess::FLOOD_WINDOW`, 4,
+  of its LSPs await acknowledgement; otherwise it waits for the
+  retransmission tick, as before option 2, and an acknowledgement that
+  makes room starts the hold. With it, F sent about 1730 LSPs in 50 s. A
+  1 s spacing between early sends was tried first and did not help. The
+  window is our choice; RFC 9681 bounds unacknowledged LSPs for the same
+  reason, and its values are not read here.
+
+The machine's load from other sessions went from 13 to 71 during these
+runs, and at 61 and 71 the branch and master's `Router#step` both failed,
+so CI's runners decide.
+
+## Work for option 2, as it was written
 
 1. `UpdateProcess`: the last send per LSP and circuit, `set_srm` sending
    at once on a point-to-point circuit, the tick sending only what is
@@ -265,6 +426,10 @@ enough is enough for now, better is the enemy of good."
 2. to 4. Not taken up for now: a LAN keeps its 33 ms tick,
    `lsp_transmission_interval` stays out of `isisd.yml`, and isisd's
    PSNP timing is unchanged.
+
+The owner, 2026-12-04, after TI-LFA step 2c's measurement (#177): option
+2, after the carrier-loss adjacency fix. Built the same day; see "As
+built".
 
 ## Open questions, as first asked
 

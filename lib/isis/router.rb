@@ -349,6 +349,9 @@ module ISIS
       i
     end
 
+    # The most frames one interface is read for in one turn, Router#step.
+    FRAMES_PER_TURN = 256
+
     # What the host's carrier watch says changed since the last turn.
     def poll_carrier
       @carrier&.poll&.each { |name, up| carrier_changed(name, up) }
@@ -359,6 +362,22 @@ module ISIS
     # goes to every circuit on its interface; each takes its own level's.
     # Carrier is read first, so a frame queued before the link went is not
     # taken for a neighbour still there.
+    #
+    # Each interface is read until it has no frame waiting, or for
+    # FRAMES_PER_TURN frames, then the next; then the timers run. The
+    # socket takes every frame on the link, IP and MPLS traffic included,
+    # so a link carrying traffic always has one waiting, and reading until
+    # none was left kept the timers from running for as long as the
+    # traffic lasted. Measured on ospflab, 2026-12-04: a TI-LFA repair put
+    # 4000 datagrams a second on S's link to A, and S's new LSP, held 0.1 s
+    # (UpdateProcess::FLOOD_HOLD), went out 3 to 6 s late.
+    #
+    # A count and not a time: reading an interface with nothing waiting
+    # costs a poll, about a millisecond on a socket, so a turn costs F in
+    # ti_lfa_too_deep, 34 interfaces, some 34 ms before it reads anything.
+    # Ending each interface's read after a share of the wait, as first
+    # built, took more turns to read the same frames, and F lost its
+    # adjacencies; 256 frames is more than an interface's IS-IS burst.
     def step(wait: 0.1)
       poll_carrier
       @scheduler.run_due
@@ -366,9 +385,11 @@ module ISIS
       wait = (due - @clock.now).clamp(0.0, wait) if due
       slice = @interfaces.empty? ? 0 : wait / @interfaces.size
       @interfaces.each do |i|
-        while (frame = i.transport.receive(timeout: slice))
+        read = 0
+        while read < FRAMES_PER_TURN && (frame = i.transport.receive(timeout: slice))
           i.each_circuit { |c| c.receive_frame(frame) }
           slice = 0
+          read += 1
         end
       end
       @scheduler.run_due
