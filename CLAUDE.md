@@ -193,7 +193,7 @@ it. At least these:
 | Transmission | hands PDUs to the circuit's transport |
 | Hello generation | builds and sends hellos at the configured interval |
 | LSP origination | builds this system's LSPs from configuration and state |
-| Flooding | SRM and SSN handling, retransmission, CSNP and PSNP exchange |
+| Flooding | SRM and SSN handling, a new LSP sent after a 0.1 s hold and retransmitted on the circuit's timer, CSNP and PSNP exchange |
 | Receive policy | decides what a received PDU may change |
 | SPF | computes routes when a database changes |
 | Route installation | hands route operations to a forwarding adapter |
@@ -1859,6 +1859,37 @@ whose next hello carries it. A neighbour's route is then replaced, since its adj
 the address. A route the adapter refused for any other reason is still
 not retried until it changes (`Spf::Decision#install`).
 
+**Done in the core, 2026-12-04:** an LSP is not held on a point to
+point circuit (`docs/design/lsp-flooding.md`, option 2). TI-LFA step
+2c's measurement (#177) found traffic lost for up to 4.7 s after the
+point of local repair had converged in milliseconds, partly because a
+new LSP flagged while another awaited its acknowledgement waited up to
+5 s for the circuit's timer, at each hop. Now `set_srm` sends a new
+version after a hold of 0.1 s (`UpdateProcess::FLOOD_HOLD`), so a copy
+of the same LSP from the neighbour, crossing on the wire, acknowledges
+it first; sent at 0, the crossing copies took
+`ti_lfa_too_deep`'s 33-neighbour hub down in CI. The update process
+keeps the last send of each LSP on
+the circuit, and the tick, when the earliest last send is
+minimumLSPTransmissionInterval old plus master's jitter, sends only
+what was last sent that long ago, so a retransmission comes 5 to 6.25 s
+after the send before it (RFC 1142 7.3.15.5). The timer still
+stops when nothing is flagged (#127), and a LAN is unchanged.
+`test/scenario/p2p_flooding_test.rb`: on three systems in a line, a
+second change made while the first is unacknowledged reaches the far
+end in 0.19 s, where it took 3.95 s. The hold first made TI-LFA's bench
+worse, because `Router#step` read frames until none was waiting, and a
+link carrying traffic always has one, so no timer ran while the traffic
+lasted. Each interface is now read for at most
+`Router::FRAMES_PER_TURN` frames a turn. Measured on ospflab, 5 runs a
+set, with an earlier version of that bound: with BFD alone, about level
+with master; with BFD and carrier loss at 1000 prefixes, 0.12 to 0.19 s
+lost against master's 0.56 to 17.8. And ti_lfa_too_deep's 33-neighbour
+hub, in CI, needed two more: one sealed copy of an LSP per second of
+lifetime for every circuit (`Pdu::Lsp#seal`, `#with_lifetime`), and a
+window, `UpdateProcess::FLOOD_WINDOW`, of 4 unacknowledged LSPs a circuit
+may have for a new one to go at once (`docs/design/lsp-flooding.md`).
+
 **Left around it:**
 
 * The bgp-ls-export gate on the VM, the 16 grid nodes, is not verified.
@@ -1945,7 +1976,7 @@ clause 7.3.15's update process on `lib/isis/database/database.rb`, the
 Level 1 database with per circuit SRM and SSN flags: a CSNP when the
 adjacency comes up, PSNPs every partialSNPInterval for what SSN marks,
 LSPs with SRM set sent every minimumLSPTransmissionInterval until
-acknowledged, and the LSP and SNP receipt rules of 7.3.15.1 and 7.3.15.2.
+acknowledged (a new one after 0.1 s since 2026-12-04), and the LSP and SNP receipt rules of 7.3.15.1 and 7.3.15.2.
 `lib/isis/database/originator.rb` builds this system's Level 1 LSP from
 configuration and the circuits' adjacencies, with TLVs 1, 129 and 132,
 and 22 and 135, or 2 and 128, or all four, as its metric style says: generated at sequence 1 on start, again on an adjacency Up or

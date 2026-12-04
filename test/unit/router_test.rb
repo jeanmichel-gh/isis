@@ -406,6 +406,45 @@ class TestRouter < Minitest::Test
     refute_nil a.decisions[1].routes.values.find { |r| r.prefix.to_s == "192.0.2.11/32" }
   end
 
+  # A link carrying traffic always has a frame waiting, since the socket
+  # takes IP as well as IS-IS. Here A's transport hands it an IPv4 frame
+  # every millisecond for 3 s, each taking a millisecond to read, as a
+  # TI-LFA repair's traffic did on ospflab (2026-12-04). A turn still
+  # ends within its wait and the timers run: A's new LSP, held 0.1 s,
+  # reaches B well within a second, where it waited for the traffic to
+  # stop, 3 s.
+  def test_traffic_on_a_link_does_not_hold_the_timers_back
+    a, b = pair
+    [a, b].each(&:start)
+    run_for(10)
+    traffic_until = @clock.now + 3
+    ip = ["0000000000a0000000000b0800", "00" * 46].join.then { [_1].pack("H*") }
+    transport = a.interfaces.first.transport
+    clock = @clock
+    transport.define_singleton_method(:receive) do |timeout: nil|
+      frame = super(timeout: timeout)
+      next frame if frame || clock.now >= traffic_until
+
+      clock.set(clock.now + 0.001)
+      Datalink::Frame.parse(ip)
+    end
+
+    lsp_id = a.originators[1].lsp_id
+    sequence = a.databases[1][lsp_id].sequence
+    a.originators[1].overload = true
+    assert_operator a.databases[1][lsp_id].sequence, :>, sequence, "A generates at once"
+    made = @clock.now
+    reached = nil
+    until reached || @clock.now > traffic_until
+      a.step(wait: 0.05)
+      b.step(wait: 0)
+      @clock.set(@clock.now + 0.001)
+      reached = @clock.now if b.databases[1][lsp_id].sequence > sequence
+    end
+    assert reached, "B did not get A's new LSP while the traffic lasted"
+    assert_operator reached - made, :<, 0.5
+  end
+
   # An interface without carrier when the router starts is told so.
   def test_no_carrier_at_start
     a, = pair

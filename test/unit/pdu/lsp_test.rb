@@ -166,6 +166,54 @@ class TestLsp < Minitest::Test
     assert_equal edited.to_shex, edited.to_shex
   end
 
+  # A sealed LSP encodes as it did, every time, from octets taken once,
+  # and cannot be changed: a captured one keeps its wrong checksum too.
+  def test_seal_fixes_the_octets
+    lsp = built
+    hex = lsp.to_shex
+    refute lsp.sealed?
+    lsp.seal
+    assert lsp.sealed?
+    assert lsp.frozen?
+    assert_equal hex, lsp.to_shex
+    assert_equal hex, lsp.to_shex
+    assert_raises(FrozenError) { lsp.lifetime = 1 }
+    lsp.encode << "x" # each call answers its own String
+    assert_equal hex, lsp.to_shex
+
+    wrong = ISIS::Pdu::Lsp.new(octets(FRR.sub(/6c27(01)/, "000001")))
+    wrong.seal
+    assert_equal FRR.sub(/6c27(01)/, "000001"), wrong.to_shex
+  end
+
+  # Aging a sealed LSP changes the Remaining Lifetime's octets and no
+  # other, as encoding it with that lifetime would: the checksum does not
+  # cover the field. Our arithmetic: built's lifetime 1200 is 04b0, at
+  # octets 10 and 11; 1199 is 04af.
+  def test_with_lifetime_ages_a_sealed_lsp
+    lsp = built.tap(&:seal)
+    aged = lsp.with_lifetime(1199)
+    assert aged.frozen?
+    assert_equal 1199, aged.lifetime
+    assert_equal 1200, lsp.lifetime
+    assert_equal lsp.to_shex.sub(/\A(.{20})04b0/, '\104af'), aged.to_shex
+    assert_equal built(lifetime: 1199).to_shex, aged.to_shex
+    assert aged.checksum_ok?
+    assert_raises(ArgumentError) { built.with_lifetime(1) }
+  end
+
+  # An authenticated capture ages the same way, with no key: the digest
+  # leaves the field out (RFC 5304 section 2), so the aged octets are what
+  # the parsed LSP encodes with that lifetime.
+  def test_with_lifetime_ages_an_authenticated_lsp_without_a_key
+    hex = File.read(File.expand_path("../../fixtures/frr-8.4.4-l1-lsp-hmac-md5.hex", __dir__)).strip
+    aged = ISIS::Pdu::Lsp.new(octets(hex)).tap(&:seal).with_lifetime(7)
+    parsed = ISIS::Pdu::Lsp.new(octets(hex))
+    parsed.lifetime = 7
+    assert_equal parsed.to_shex, aged.to_shex
+    refute_equal hex, aged.to_shex
+  end
+
   def test_recompute_drops_a_wrong_checksum
     lsp = ISIS::Pdu.factory(octets(FRR.sub("6c27", "dead")))
     lsp.recompute!

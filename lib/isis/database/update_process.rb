@@ -23,6 +23,32 @@ module ISIS
   # @area_key, @lsp_transmission_interval, broadcast?, level, transmit,
   # and generators, the originators whose LSPs this system generates.
   module UpdateProcess
+    # How long a point-to-point circuit holds a newly flagged LSP before it
+    # sends it, in seconds. A neighbour that got the same LSP from elsewhere
+    # floods it here at about the same time; within the hold its copy
+    # arrives, clears SRM (7.3.15.1 e 2), and the two copies do not cross on
+    # the wire. Without it, a system with many neighbours on a mesh receives
+    # a copy of each new LSP from nearly every one of them: measured on
+    # simulated time on ti_lfa_too_deep's graph, the hub's duplicate
+    # receipts rose from 97 to 158, and in CI its 33 adjacencies timed out
+    # (docs/design/lsp-flooding.md, "As built"). A circuit or a test may set
+    # @flood_hold.
+    FLOOD_HOLD = 0.1
+
+    # How many LSPs a point-to-point circuit may have sent and not yet had
+    # acknowledged for a new one to go after FLOOD_HOLD. With more, a new
+    # version waits for the retransmission tick, as every LSP did before
+    # option 2, and goes with whatever else is flagged by then. A change
+    # after a quiet spell, the TI-LFA case, finds nothing outstanding and
+    # goes at once. While systems start, each generates a new version a
+    # second or so apart, and sending every one at once on every circuit
+    # put ti_lfa_too_deep's hub, 33 circuits, in a loop of retransmissions
+    # and missed hellos: over 240 s to settle on ospflab where master took
+    # 30 (docs/design/lsp-flooding.md). Our choice, not a clause; RFC 9681
+    # bounds unacknowledged LSPs for the same reason. A circuit or a test
+    # may set @flood_window.
+    FLOOD_WINDOW = 4
+
     # What a received LSP does, RFC 1142 clause 7.3.15.1. Returns what
     # happened, or the reason it was refused, as a Symbol.
     def receive_lsp(lsp)
@@ -241,37 +267,83 @@ module ISIS
     # "decrement the Remaining Lifetime in the PDU being transmitted by at
     # least 1").
     #
-    # On a non-broadcast circuit every one goes, and SRM stays set until an
-    # LSP or SNP clears it, so this runs again every
-    # minimumLSPTransmissionInterval while any is set (clauses 7.3.15 and
-    # 7.3.15.5). On a broadcast circuit one goes, and its SRM is cleared,
-    # every minimumBroadcastLSPTransmissionInterval (clause 7.3.15.6). The
-    # clause picks that one "at random"; this takes the lowest LSP ID, so a
-    # run is reproducible without an injected source of randomness.
+    # On a non-broadcast circuit SRM stays set until an LSP or SNP clears
+    # it (clause 7.3.15), and what goes is what is due: each flagged LSP
+    # not yet sent on this circuit at its sequence, and each whose last send
+    # here was minimumLSPTransmissionInterval ago or more. set_srm calls
+    # this after FLOOD_HOLD, so a new version waits a tenth of a second and
+    # not for the timer; while anything is flagged it runs again when the
+    # earliest last send is minimumLSPTransmissionInterval old, plus the
+    # jitter of retransmission_wait, so an unacknowledged LSP goes again
+    # between one and one and a quarter intervals after its last send,
+    # inside the window clause 7.3.15.5 calls acceptable
+    # (docs/design/lsp-flooding.md, option 2).
     #
-    # Both intervals are jittered (clause 10.1), as 7.3.15.5 and 7.3.15.6
-    # each ask; see retransmission_wait for how.
+    # On a broadcast circuit one goes, and its SRM is cleared, every
+    # minimumBroadcastLSPTransmissionInterval (clause 7.3.15.6). The clause
+    # picks that one "at random"; this takes the lowest LSP ID, so a run is
+    # reproducible without an injected source of randomness.
+    #
+    # Both ticks are jittered (clause 10.1), as 7.3.15.5 and 7.3.15.6 each
+    # ask; see retransmission_wait for how.
     def send_srm_lsps
-      @srm_timer = nil
-      entries = @database.entries.select { |e| e.srm.include?(@name) && !e.placeholder? }
-      if broadcast?
-        entries = entries.first(1)
-        entries.each { |e| e.srm.delete(@name) }
+      return send_srm_lsps_broadcast if broadcast?
+
+      flagged = @database.entries.select { |e| e.srm.include?(@name) && !e.placeholder? }
+      @srm_sent = (@srm_sent || {}).slice(*flagged.map(&:lsp_id))
+      due = flagged.select { |e| srm_due?(e) }
+      due.each do |entry|
+        transmit(outgoing(entry))
+        @srm_sent[entry.lsp_id] = [@scheduler.now, entry.sequence, entry.purged?]
       end
-      entries.each { |entry| transmit(outgoing(entry)) }
-      more = broadcast? ? @database.entries.any? { |e| e.srm.include?(@name) } : !entries.empty?
-      schedule_srm(retransmission_wait) if more
-      entries.size
+      schedule_srm(next_retransmission(flagged)) unless flagged.empty?
+      due.size
     end
 
     private
+
+    def send_srm_lsps_broadcast
+      @srm_timer = nil
+      entries = @database.entries.select { |e| e.srm.include?(@name) && !e.placeholder? }.first(1)
+      entries.each do |entry|
+        entry.srm.delete(@name)
+        transmit(outgoing(entry))
+      end
+      schedule_srm(retransmission_wait) if @database.entries.any? { |e| e.srm.include?(@name) }
+      entries.size
+    end
+
+    # Whether +entry+ is due on this point-to-point circuit: not sent here
+    # at this sequence, or sent minimumLSPTransmissionInterval ago or more.
+    # A new version is not a retransmission of the one before it (the
+    # annex's "re-transmissions of an LSP"), so it is due at once. A purge
+    # of a sequence already sent is a new version too. The slack absorbs
+    # floating point in the clock's arithmetic, not a policy.
+    def srm_due?(entry)
+      return true unless sent_as_held?(entry)
+
+      @scheduler.now - @srm_sent[entry.lsp_id].first >= @lsp_transmission_interval - 1e-6
+    end
+
+    # How long until the tick that retransmits the earliest of +flagged+,
+    # each of which has a last send here: until its last send is
+    # minimumLSPTransmissionInterval old, and then retransmission_wait's
+    # jitter, which lengthens it by up to a quarter.
+    def next_retransmission(flagged)
+      earliest = flagged.map { |e| @srm_sent[e.lsp_id].first }.min
+      [earliest + @lsp_transmission_interval - @scheduler.now, 0].max +
+        retransmission_wait - @lsp_transmission_interval
+    end
 
     def keyed(tlvs, key)
       Receive::Authentication.keyed(tlvs, key)
     end
 
     # The copy of +entry+'s LSP that goes out now, its lifetime counted
-    # down. A purge this system started holds the header alone, and with an
+    # down, sealed (Pdu::Lsp#seal) and kept on the entry, so every circuit
+    # that sends it within the same second of lifetime sends the same
+    # octets, encoded once per stored version: a later second's copy is
+    # those octets with the lifetime written in (Pdu::Lsp#with_lifetime). A purge this system started holds the header alone, and with an
     # area key it goes out with TLV 10 (RFC 5304 section 2: purges "MUST
     # remove the body of the LSP and add the authentication TLV").
     def outgoing(entry)
@@ -283,9 +355,19 @@ module ISIS
         return lsp
       end
 
-      lsp = Pdu::Lsp.new(entry.lsp)
-      lsp.lifetime = [entry.remaining_lifetime - 1, 0].max
-      lsp
+      lifetime = [entry.remaining_lifetime - 1, 0].max
+      lsp, at, copy = entry.outgoing
+      return copy if lsp.equal?(entry.lsp) && at == lifetime
+
+      if lsp.equal?(entry.lsp)
+        copy = copy.with_lifetime(lifetime)
+      else
+        copy = Pdu::Lsp.new(entry.lsp)
+        copy.lifetime = lifetime
+        copy.seal
+      end
+      entry.outgoing = [entry.lsp, lifetime, copy]
+      copy
     end
 
     # Clause 7.3.16.4 a 1: a purge of an LSP not held is acknowledged on
@@ -419,12 +501,43 @@ module ISIS
     end
 
     # RFC 1142 clause 7.3.15: "SRMflag shall never be set for an LSP with
-    # sequence number zero".
+    # sequence number zero". On a point-to-point circuit the LSP goes after
+    # FLOOD_HOLD, in an event of its own so several flagged within the hold
+    # go together, whether or not the retransmission timer runs, unless
+    # FLOOD_WINDOW LSPs await their acknowledgement here; on a broadcast one
+    # it waits its turn on the tick.
     def set_srm(entry)
       return if entry.sequence.zero?
 
       entry.srm << @name
-      schedule_srm(0)
+      return schedule_srm(0) if broadcast?
+
+      flood_soon
+    end
+
+    # Starts the hold, after which send_srm_lsps sends what is due here,
+    # unless it runs already or FLOOD_WINDOW LSPs await acknowledgement.
+    def flood_soon
+      return if @srm_now || unacknowledged >= (@flood_window || FLOOD_WINDOW)
+
+      @srm_now = @scheduler.after(@flood_hold || FLOOD_HOLD) do
+        @srm_now = nil
+        send_srm_lsps
+      end
+    end
+
+    # The LSPs flagged here that went out at the version held and await
+    # their acknowledgement.
+    def unacknowledged
+      return 0 if @srm_sent.nil? || @srm_sent.empty?
+
+      @database.entries.count { |e| e.srm.include?(@name) && sent_as_held?(e) }
+    end
+
+    # Whether +entry+ last went out here at the version held.
+    def sent_as_held?(entry)
+      at, sequence, purged = @srm_sent&.[](entry.lsp_id)
+      !at.nil? && sequence == entry.sequence && purged == entry.purged?
     end
 
     # The wait before the next scan of SRM. On a broadcast circuit it is
@@ -445,20 +558,27 @@ module ISIS
       broadcast? ? jittered : (2 * @lsp_transmission_interval) - jittered
     end
 
+    # The tick: on a broadcast circuit the next LSP, on a point-to-point one
+    # the retransmissions.
     def schedule_srm(delay)
-      @srm_timer ||= @scheduler.after(delay) { send_srm_lsps }
+      @srm_timer ||= @scheduler.after(delay) do
+        @srm_timer = nil
+        send_srm_lsps
+      end
     end
 
-    # Clear SRM for this circuit. On a point-to-point circuit, once nothing
-    # is flagged, the retransmission timer stops, so the next LSP flagged
-    # goes at once instead of waiting out minimumLSPTransmissionInterval
-    # from the last send (docs/design/lsp-flooding.md, option 1). A new LSP
-    # flagged while another awaits its acknowledgement still waits for the
-    # timer; option 2 there would send it at once.
+    # Clear SRM for this circuit. On a point-to-point circuit the last send
+    # is forgotten, and once nothing is flagged the retransmission timer
+    # stops (docs/design/lsp-flooding.md, option 1, kept in option 2).
     def clear_srm(entry)
       entry.srm.delete(@name)
-      return if broadcast? || @srm_timer.nil?
-      return if @database.entries.any? { |e| e.srm.include?(@name) }
+      return if broadcast?
+
+      @srm_sent&.delete(entry.lsp_id)
+      flagged = @database.entries.select { |e| e.srm.include?(@name) }
+      # An acknowledgement may make room for a version the window held.
+      flood_soon if flagged.any? { |e| !sent_as_held?(e) }
+      return if @srm_timer.nil? || !flagged.empty?
 
       @srm_timer.cancel
       @srm_timer = nil
@@ -466,8 +586,9 @@ module ISIS
 
     # Nothing is owed on this circuit any more: no LSPs to send, no flags.
     def clear_update_state
-      @srm_timer&.cancel
-      @srm_timer = nil
+      [@srm_timer, @srm_now].each { |t| t&.cancel }
+      @srm_timer = @srm_now = nil
+      @srm_sent = {}
       @database.entries.each do |e|
         e.srm.delete(@name)
         e.ssn.delete(@name)

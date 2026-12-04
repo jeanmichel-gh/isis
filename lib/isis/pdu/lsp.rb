@@ -127,10 +127,43 @@ module ISIS
       end
 
       def encode
+        return @sealed.dup if @sealed
+
         octets = super_encode
         value = checksum_preserved? ? @declared_checksum : compute_checksum(octets)
         octets[checksum_at, 2] = value
         octets
+      end
+
+      # Encodes this LSP once and freezes it: encode answers those octets
+      # from then on, however often it is asked. The update process sends
+      # one sealed copy of an LSP on every circuit it floods to
+      # (UpdateProcess#outgoing), where each circuit used to encode the LSP
+      # again, twice over for its checksum: on ti_lfa_too_deep's hub, 33
+      # circuits, that was most of what it did (2026-12-04). Nothing in a
+      # sealed LSP may change: its own fields cannot, being frozen, and its
+      # TLVs must not.
+      def seal
+        @sealed = encode.freeze
+        freeze
+      end
+
+      def sealed?
+        !@sealed.nil?
+      end
+
+      # A sealed copy of this sealed LSP with another Remaining Lifetime:
+      # the same octets but that field's two, with nothing encoded. Neither
+      # the checksum (RFC 1142 7.3.11, "all fields in the LSP which appear
+      # after the Remaining Lifetime field") nor a digest (RFC 5304 section
+      # 2, the field "set to zero (0) before authentication is computed")
+      # covers it, so both stay true. How an LSP ages on the way out.
+      def with_lifetime(lifetime)
+        raise ArgumentError, "only a sealed LSP has octets to age" unless @sealed
+
+        octets = @sealed.dup
+        octets[COMMON_HEADER + 2, 2] = [field(lifetime, 0xffff, "remaining lifetime")].pack("n")
+        dup.reseal(lifetime, octets)
       end
 
       def recompute!
@@ -154,6 +187,14 @@ module ISIS
         "L#{level || '?'} LSP #{lsp_id_s}, sequence #{format('0x%08x', @sequence)}, lifetime #{@lifetime}, " \
           "checksum #{format('0x%04x', checksum)}, IS type #{is_type}#{flags.empty? ? '' : ", #{flags.join(' ')}"}, " \
           "#{@tlvs.size} TLVs"
+      end
+
+      protected
+
+      def reseal(lifetime, octets)
+        @lifetime = lifetime
+        @sealed = octets.freeze
+        freeze
       end
 
       private
