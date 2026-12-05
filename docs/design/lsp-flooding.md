@@ -361,6 +361,22 @@ frames binds only under a stream of traffic.
 3 s on A's link, and A's new LSP must reach B within 0.5 s. Without the
 fix B does not get it until the traffic stops.
 
+That bound was per interface, and a hub has many. On ospflab with 4 CPUs
+(2026-12-05), ti_lfa_too_deep's F read toS, toD, toA0 to toA12 in one
+turn of over 10 s while the area synchronised, each interface's 256
+frames taking up to a second; it sent no hello in that time, its 33
+neighbours dropped it together, and their new LSPs began the next storm:
+F at 0 of 33 at 60 s in 4 of 20 runs, 2 never settling. So `step` now
+reads in rounds, `Router::FRAMES_PER_ROUND`, 16 frames, from each
+interface in turn, every interface still bounded by `FRAMES_PER_TURN`,
+and ends the turn once it has read for `Router::TURN_BUDGET`, 0.5 s, so
+the timers run and every interface is read each turn. 20 of 20 runs
+settled, in 15 to 20 s.
+`test_a_hub_with_every_link_busy_keeps_its_adjacencies` holds it: three
+spokes, every link busy for 20 s at 4 ms a frame, and no adjacency may
+leave Up; with one interface after the other a turn takes 3 s, the
+spokes' holding time, and they drop the hub.
+
 Measured again on ospflab with the bench, with the share of the wait,
 2026-12-04, load 1.6 to 4.9 on
 6 CPUs, each build 5 runs per set, the two builds minutes apart; lost

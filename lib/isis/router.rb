@@ -351,6 +351,12 @@ module ISIS
 
     # The most frames one interface is read for in one turn, Router#step.
     FRAMES_PER_TURN = 256
+    # The frames read from one interface before the next is read, in one
+    # round of a turn.
+    FRAMES_PER_ROUND = 16
+    # How long a turn goes on reading, rounds started before it ends
+    # finishing, before the timers run.
+    TURN_BUDGET = 0.5
 
     # What the host's carrier watch says changed since the last turn.
     def poll_carrier
@@ -363,34 +369,54 @@ module ISIS
     # Carrier is read first, so a frame queued before the link went is not
     # taken for a neighbour still there.
     #
-    # Each interface is read until it has no frame waiting, or for
-    # FRAMES_PER_TURN frames, then the next; then the timers run. The
-    # socket takes every frame on the link, IP and MPLS traffic included,
-    # so a link carrying traffic always has one waiting, and reading until
-    # none was left kept the timers from running for as long as the
-    # traffic lasted. Measured on ospflab, 2026-12-04: a TI-LFA repair put
-    # 4000 datagrams a second on S's link to A, and S's new LSP, held 0.1 s
-    # (UpdateProcess::FLOOD_HOLD), went out 3 to 6 s late.
+    # The interfaces are read in rounds, FRAMES_PER_ROUND frames from each
+    # in turn, until none has a frame waiting, each has given
+    # FRAMES_PER_TURN, or the turn has read for TURN_BUDGET seconds; then
+    # the timers run. The socket takes every frame on the link, IP and
+    # MPLS traffic included, so a link carrying traffic always has one
+    # waiting, and reading until none was left kept the timers from running
+    # for as long as the traffic lasted. Measured on ospflab, 2026-12-04: a
+    # TI-LFA repair put 4000 datagrams a second on S's link to A, and S's
+    # new LSP, held 0.1 s (UpdateProcess::FLOOD_HOLD), went out 3 to 6 s
+    # late.
     #
-    # A count and not a time: reading an interface with nothing waiting
-    # costs a poll, about a millisecond on a socket, so a turn costs F in
-    # ti_lfa_too_deep, 34 interfaces, some 34 ms before it reads anything.
-    # Ending each interface's read after a share of the wait, as first
-    # built, took more turns to read the same frames, and F lost its
-    # adjacencies; 256 frames is more than an interface's IS-IS burst.
+    # The budget is for a hub. ti_lfa_too_deep's F has 34 interfaces, and
+    # while the area synchronises each has hundreds of LSPs and SNPs
+    # waiting, each read in milliseconds on a loaded machine. Reading each
+    # for up to FRAMES_PER_TURN frames, one after the other, took F over
+    # 10 s a turn, so it sent no hello for its neighbours' holding time:
+    # all 33 dropped it at once, and their new LSPs started the next
+    # storm. Measured on ospflab, 4 CPUs, 2026-12-05: F at 0 of 33 at 60 s
+    # in 4 of 20 runs, 2 of which never settled. Rounds keep every
+    # interface read each turn, so a neighbour's hello is not left behind
+    # while the budget runs out on the others.
+    #
+    # A count and not a time per interface: reading an interface with
+    # nothing waiting costs a poll, about a millisecond on a socket, so a
+    # turn costs F some 34 ms before it reads anything. Ending each
+    # interface's read after a share of the wait, as first built, took
+    # more turns to read the same frames, and F lost its adjacencies.
     def step(wait: 0.1)
       poll_carrier
       @scheduler.run_due
       due = @scheduler.next_due
       wait = (due - @clock.now).clamp(0.0, wait) if due
       slice = @interfaces.empty? ? 0 : wait / @interfaces.size
-      @interfaces.each do |i|
-        read = 0
-        while read < FRAMES_PER_TURN && (frame = i.transport.receive(timeout: slice))
-          i.each_circuit { |c| c.receive_frame(frame) }
-          slice = 0
-          read += 1
+      started = @clock.now
+      read = Hash.new(0)
+      reading = @interfaces.dup
+      until reading.empty?
+        reading.select! do |i|
+          n = 0
+          while n < FRAMES_PER_ROUND && read[i] < FRAMES_PER_TURN && (frame = i.transport.receive(timeout: slice))
+            i.each_circuit { |c| c.receive_frame(frame) }
+            slice = 0
+            n += 1
+            read[i] += 1
+          end
+          n == FRAMES_PER_ROUND && read[i] < FRAMES_PER_TURN
         end
+        break if @clock.now - started >= TURN_BUDGET
       end
       @scheduler.run_due
     end
