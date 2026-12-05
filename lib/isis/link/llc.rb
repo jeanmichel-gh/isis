@@ -26,6 +26,19 @@ module ISIS
         sdu.getbyte(1) == Datalink::LLC::SAP_ISIS
     end
 
+    # The hello PDU types, LAN at either level and point to point.
+    HELLOS = [L1_LAN_IIH, L2_LAN_IIH, P2P_IIH].freeze
+
+    # True if a frame's SDU is an IS-IS hello: after the LLC header, the
+    # PDU Type is the low five bits of the IS-IS header's fifth octet (RFC
+    # 1142 clause 9.5 to 9.7). Read without parsing the PDU, so a router
+    # can tell a hello from the rest of what waits on a link at the cost of
+    # one octet.
+    def hello?(sdu)
+      isis_llc?(sdu) && sdu.bytesize > Datalink::LLC::SIZE + 4 &&
+        HELLOS.include?(sdu.getbyte(Datalink::LLC::SIZE + 4) & 0x1f)
+    end
+
     # The AllL1ISs or AllL2ISs multicast MAC for a level.
     def all_iss(level)
       Datalink::MAC.new(level == 2 ? ALL_L2_ISS : ALL_L1_ISS)
