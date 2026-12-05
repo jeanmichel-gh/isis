@@ -49,16 +49,42 @@ class FlexTopologyLab < TopologyLab
     deadline = Time.now + timeout
     readings = []
     while Time.now < deadline
-      if wait_for(deadline - Time.now) { flooded? && (loopbacks - plr_prefixes).empty? && frr_attributes_sent? }
+      if wait_for(deadline - Time.now) {
+        flooded? && (loopbacks - plr_prefixes).empty? && frr_attributes_sent? && whole?
+      }
         first = flex_reading
         sleep 3
         second = flex_reading
-        return second if first == second && flooded?
+        return second if first == second && flooded? && whole?
 
         readings = [first, second]
       end
     end
     raise "#{plr}'s algorithm #{K} did not settle in #{timeout} s: #{readings.inspect}\n#{report}"
+  end
+
+  # Whether every isisd holds every isisd's LSP as it made it, and each
+  # one's LSP lists algorithm K exactly when it takes part in K.
+  # flooded? asks the PLR alone, and is true while either of two things
+  # leaves D out of K, both seen on fa_system_id_tie. D takes part once
+  # a FAD reaches it, and the LSP that says so waits out
+  # minimum_lsp_interval: for both readings 3 s apart in CI (run
+  # 47440169554), for one of them in 14 of 30 runs on 4 CPUs. And D may
+  # not hold its neighbours' LSPs, so no FAD, until seconds after its
+  # adjacencies came up (once in 30 runs with the first check alone).
+  # FRR as the PLR is not asked, nor its LSP compared.
+  def whole?
+    isisds = @systems.reject { _1 == plr && @plr_kind == :frr }
+    dbs = isisds.to_h { |n| [n, isisd(n, "show.database", "level" => 1).to_h { [_1["lsp_id"], _1["sequence"]] }] }
+    own = isisds.to_h { |n| ["#{system_id(n)}.00-00", dbs[n]["#{system_id(n)}.00-00"]] }
+    return false unless dbs.values.all? { |db| own.all? { |id, seq| seq && db[id] == seq } }
+
+    view = @srv6 ? "show.srv6" : "show.segment_routing"
+    isisds.all? do |n|
+      algo = isisd(n, "show.flex_algo").dig("levels", "1", "algorithms")&.find { _1["algorithm"] == K }
+      node = isisd(n, view).dig("levels", "1", "nodes")&.find { _1["system_id"] == system_id(n) }
+      Array(node && node["algorithms"]).include?(K) == (algo && algo["participating"] || false)
+    end
   end
 
   # Whether FRR as S sends its own LSP whole: an IS reachability entry
