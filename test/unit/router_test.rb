@@ -493,6 +493,49 @@ class TestRouter < Minitest::Test
     assert_operator longest, :<, 1.0, "a turn of the hub's"
   end
 
+  # A hello behind a few hundred LSPs on its link, each handled in 20 ms,
+  # as ti_lfa_too_deep's F had them in CI (2026-12-05). Handled in the
+  # order they came, FRAMES_PER_ROUND a round within TURN_BUDGET, B's
+  # hellos waited some 6 s, twice A's holding time, and A took B down
+  # while B, hearing A's hellos, kept it Up. Hellos first, A keeps B Up
+  # throughout, and still handles every LSP.
+  def test_a_hello_is_not_left_behind_the_lsps_on_its_link
+    a, b = pair
+    [a, b].each(&:start)
+    run_for(10)
+    assert a.interfaces.first.circuits[1].up?, "A's adjacency came up"
+
+    sent = []
+    b.interfaces.first.transport.define_singleton_method(:send) do |frame|
+      sent << frame.encode.b
+      super(frame)
+    end
+    b.originators[1].overload = true
+    run_for(5)
+    lsp = sent.find { ISIS::Link.isis_llc?(_1[14..]) && _1.getbyte(14 + 3 + 4) & 0x1f == ISIS::L1_LSP }
+    refute_nil lsp, "B sent its LSP"
+    300.times { a.interfaces.first.transport.enqueue(lsp) }
+
+    clock = @clock
+    handled = 0
+    a.interfaces.first.circuits[1].define_singleton_method(:receive_frame) do |frame|
+      unless ISIS::Link.hello?(frame.sdu)
+        clock.set(clock.now + 0.02)
+        handled += 1
+      end
+      super(frame)
+    end
+    downs = -> { @log.events.count { |e| e.kind == :adjacency && e.data[:from].to_s == "up" } }
+    before = downs.call
+    until @clock.now > (start ||= @clock.now) + 10
+      a.step(wait: 0.05)
+      b.step(wait: 0)
+      @clock.set(@clock.now + 0.001)
+    end
+    assert_equal before, downs.call, "an adjacency left Up while A worked through B's LSPs"
+    assert_operator handled, :>=, 300, "A handled every LSP"
+  end
+
   # An interface without carrier when the router starts is told so.
   def test_no_carrier_at_start
     a, = pair

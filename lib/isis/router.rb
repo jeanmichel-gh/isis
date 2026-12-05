@@ -156,6 +156,8 @@ module ISIS
       @system_id = @config.fetch(:system_id) { raise ArgumentError, "a system_id is needed" }
       @levels = self.class.levels(@config.fetch(:level, 1))
       @started = false
+      @waiting = Hash.new { |h, i| h[i] = [] }
+      @turns = 0
       build
     end
 
@@ -345,17 +347,21 @@ module ISIS
     # the interface, or nil when it is not one of this router's.
     def carrier_changed(name, up)
       i = interface(name) or return nil
+      # What was read before the change came from a link that is not there now.
+      @waiting.delete(i)
       up ? i.each_circuit(&:carrier_restored) : i.each_circuit(&:carrier_lost)
       i
     end
 
-    # The most frames one interface is read for in one turn, Router#step.
+    # The most frames Router#step reads from one interface in one turn,
+    # and the most it keeps read and not yet handled; the rest wait in the
+    # socket.
     FRAMES_PER_TURN = 256
-    # The frames read from one interface before the next is read, in one
-    # round of a turn.
+    # The frames handled from one interface before the next, in one round
+    # of a turn.
     FRAMES_PER_ROUND = 16
-    # How long a turn goes on reading, rounds started before it ends
-    # finishing, before the timers run.
+    # How long a turn goes on reading and handling frames, an interface or
+    # a round started before it ends finishing, before the timers run.
     TURN_BUDGET = 0.5
 
     # What the host's carrier watch says changed since the last turn.
@@ -363,63 +369,90 @@ module ISIS
       @carrier&.poll&.each { |name, up| carrier_changed(name, up) }
     end
 
-    # One turn of the loop: what carrier said, what is due, then frames for
-    # at most +wait+ seconds, shorter when a timer is due sooner. Each frame
-    # goes to every circuit on its interface; each takes its own level's.
-    # Carrier is read first, so a frame queued before the link went is not
-    # taken for a neighbour still there.
+    # One turn of the loop: what carrier said, frames for at most +wait+
+    # seconds, shorter when a timer is due sooner, then what is due.
+    # Each frame goes to every circuit on its interface; each takes its own
+    # level's. Carrier is read first, so a frame queued before the link
+    # went is not taken for a neighbour still there.
     #
-    # The interfaces are read in rounds, FRAMES_PER_ROUND frames from each
-    # in turn, until none has a frame waiting, each has given
-    # FRAMES_PER_TURN, or the turn has read for TURN_BUDGET seconds; then
-    # the timers run. The socket takes every frame on the link, IP and
-    # MPLS traffic included, so a link carrying traffic always has one
-    # waiting, and reading until none was left kept the timers from running
-    # for as long as the traffic lasted. Measured on ospflab, 2026-12-04: a
-    # TI-LFA repair put 4000 datagrams a second on S's link to A, and S's
-    # new LSP, held 0.1 s (UpdateProcess::FLOOD_HOLD), went out 3 to 6 s
-    # late.
+    # Hellos first. Each interface's socket is read for every frame it
+    # holds, up to FRAMES_PER_TURN read or kept waiting, and a hello is handled as
+    # it is read, as is a frame that is not IS-IS, which the circuits
+    # ignore; anything else waits its turn, in the order it came. Then
+    # what waits is handled in rounds, FRAMES_PER_ROUND frames from each
+    # interface in turn, until none is left or the turn has gone on for
+    # TURN_BUDGET seconds, and the timers run. A turn that
+    # spent its budget moves the next one's start an interface further on,
+    # so the budget spent on the first leaves none behind for good; one
+    # that did not left nothing waiting, and the order is the interfaces'.
     #
-    # The budget is for a hub. ti_lfa_too_deep's F has 34 interfaces, and
-    # while the area synchronises each has hundreds of LSPs and SNPs
-    # waiting, each read in milliseconds on a loaded machine. Reading each
-    # for up to FRAMES_PER_TURN frames, one after the other, took F over
-    # 10 s a turn, so it sent no hello for its neighbours' holding time:
-    # all 33 dropped it at once, and their new LSPs started the next
-    # storm. Measured on ospflab, 4 CPUs, 2026-12-05: F at 0 of 33 at 60 s
-    # in 4 of 20 runs, 2 of which never settled. Rounds keep every
-    # interface read each turn, so a neighbour's hello is not left behind
-    # while the budget runs out on the others.
+    # The budget is for a busy link and for a hub. The socket takes every
+    # frame on the link, IP and MPLS traffic included, so a link carrying
+    # traffic always has one waiting, and reading until none was left kept
+    # the timers from running for as long as the traffic lasted. Measured
+    # on ospflab, 2026-12-04: a TI-LFA repair put 4000 datagrams a second
+    # on S's link to A, and S's new LSP, held 0.1 s
+    # (UpdateProcess::FLOOD_HOLD), went out 3 to 6 s late. And
+    # ti_lfa_too_deep's F has 34 interfaces, each with hundreds of LSPs and
+    # SNPs waiting while the area synchronises, each taking milliseconds on
+    # a loaded machine. Reading each for up to FRAMES_PER_TURN frames, one
+    # after the other, took F over 10 s a turn, so it sent no hello for its
+    # neighbours' holding time: all 33 dropped it at once, and their new
+    # LSPs started the next storm (ospflab, 4 CPUs, 2026-12-05: F at 0 of
+    # 33 at 60 s in 4 of 20 runs, 2 never settling).
     #
-    # A count and not a time per interface: reading an interface with
-    # nothing waiting costs a poll, about a millisecond on a socket, so a
-    # turn costs F some 34 ms before it reads anything. Ending each
-    # interface's read after a share of the wait, as first built, took
-    # more turns to read the same frames, and F lost its adjacencies.
+    # Hellos first because the budget alone moves the wait, it does not
+    # end it. Handling every interface FRAMES_PER_ROUND frames a round, a
+    # hello behind a few hundred LSPs waited longer than its holding time,
+    # and F, still sending hellos, took its neighbours down while they kept
+    # it Up: in CI, 2026-12-05, 13 of 33 Up after 240 s, the neighbours
+    # reporting Up to an F that held them Down, round after round. And the
+    # timers run after the hellos, not before: after a long turn they ran
+    # first, and on master 20 of F's holding timers expired in one
+    # millisecond, the hellos that would have kept them still in the
+    # sockets (ospflab, 2 CPUs, 2026-12-05). Once a turn, at its end: run
+    # between the hellos and the rest as well, the timers ran a calculation
+    # for what the hellos changed and another for the LSPs, 40% more SPF
+    # runs in ti_lfa_too_deep, and it settled 5 s later. A hello handled before the
+    # LSPs and SNPs that came ahead of it on its link can bring their
+    # adjacency Up sooner, which costs them nothing, or take it Down, and
+    # then they are dropped (RFC 1142 7.3.15.1 a) as they would have been a
+    # moment later; the neighbour sends them again once it is back Up.
     def step(wait: 0.1)
       poll_carrier
-      @scheduler.run_due
       due = @scheduler.next_due
       wait = (due - @clock.now).clamp(0.0, wait) if due
       slice = @interfaces.empty? ? 0 : wait / @interfaces.size
       started = @clock.now
-      read = Hash.new(0)
-      reading = @interfaces.dup
-      until reading.empty?
-        reading.select! do |i|
-          n = 0
-          while n < FRAMES_PER_ROUND && read[i] < FRAMES_PER_TURN && (frame = i.transport.receive(timeout: slice))
-            i.each_circuit { |c| c.receive_frame(frame) }
-            slice = 0
-            n += 1
-            read[i] += 1
-          end
-          n == FRAMES_PER_ROUND && read[i] < FRAMES_PER_TURN
+      spent = -> { @clock.now - started >= TURN_BUDGET }
+      order = @interfaces.rotate(@turns)
+      order.each do |i|
+        waiting = @waiting[i]
+        read = 0
+        until read >= FRAMES_PER_TURN || waiting.size >= FRAMES_PER_TURN || spent.call ||
+              !(frame = i.transport.receive(timeout: slice))
+          slice = 0
+          read += 1
+          at_once?(frame) ? i.each_circuit { |c| c.receive_frame(frame) } : waiting << frame
         end
-        break if @clock.now - started >= TURN_BUDGET
       end
+      until spent.call || (busy = order.reject { @waiting[_1].empty? }).empty?
+        busy.each do |i|
+          @waiting[i].shift(FRAMES_PER_ROUND).each { |frame| i.each_circuit { |c| c.receive_frame(frame) } }
+          break if spent.call
+        end
+      end
+      @turns += 1 if spent.call
       @scheduler.run_due
     end
+
+    # A frame Router#step hands to the circuits as it reads it: a hello, or
+    # one that is not IS-IS at all.
+    def at_once?(frame)
+      sdu = frame.sdu
+      Link.hello?(sdu) || !Link.isis_llc?(sdu)
+    end
+    private :at_once?
 
     # The leak policy, a list of covering prefixes, none by default.
     def leak_prefixes=(list)

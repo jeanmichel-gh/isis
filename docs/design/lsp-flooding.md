@@ -367,15 +367,30 @@ turn of over 10 s while the area synchronised, each interface's 256
 frames taking up to a second; it sent no hello in that time, its 33
 neighbours dropped it together, and their new LSPs began the next storm:
 F at 0 of 33 at 60 s in 4 of 20 runs, 2 never settling. So `step` now
-reads in rounds, `Router::FRAMES_PER_ROUND`, 16 frames, from each
-interface in turn, every interface still bounded by `FRAMES_PER_TURN`,
-and ends the turn once it has read for `Router::TURN_BUDGET`, 0.5 s, so
-the timers run and every interface is read each turn. 20 of 20 runs
-settled, in 15 to 20 s.
-`test_a_hub_with_every_link_busy_keeps_its_adjacencies` holds it: three
-spokes, every link busy for 20 s at 4 ms a frame, and no adjacency may
-leave Up; with one interface after the other a turn takes 3 s, the
-spokes' holding time, and they drop the hub.
+ends the turn once it has gone on for `Router::TURN_BUDGET`, 0.5 s, and
+the timers run. `test_a_hub_with_every_link_busy_keeps_its_adjacencies`
+holds that: three spokes, every link busy for 20 s at 4 ms a frame, and
+no adjacency may leave Up; with one interface after the other a turn
+takes 3 s, the spokes' holding time, and they drop the hub.
+
+A budget alone moves the wait; it does not end it. Read in rounds,
+`Router::FRAMES_PER_ROUND`, 16 frames, from each interface in turn
+within the budget, 20 of 20 runs settled on ospflab with isisd as S;
+but in CI with FRR as S (2026-12-05) F held 13 of 33 Up after 240 s.
+A hello waited behind a few hundred LSPs on its link, longer than its
+holding time, and F, still sending hellos, took down neighbours that
+kept it Up. And on master, with the timers run first in a turn, 20 of
+F's holding timers expired in one millisecond after a long turn, the
+hellos that would have kept them still in the sockets. So `step` reads
+each socket first, up to `FRAMES_PER_TURN` frames, handles a hello as
+it reads it and keeps the rest, in order, for the rounds; the timers
+run once, at the end. Measured on ospflab with 2 CPUs and FRR as S, 8
+runs each: master settled in 21 to 28 s with 1 collapse (547 of F's
+adjacencies going Down); hellos first, 8 of 8 in 30 to 34 s, F Down
+once. It is slower when all goes well, since each router calculates
+after every half second of work, about 800 SPF runs to master's 500 to
+650. `test_a_hello_is_not_left_behind_the_lsps_on_its_link` holds it:
+300 LSPs at 20 ms each ahead of B's hellos, and A must keep B Up.
 
 Measured again on ospflab with the bench, with the share of the wait,
 2026-12-04, load 1.6 to 4.9 on
