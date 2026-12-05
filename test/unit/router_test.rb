@@ -445,6 +445,97 @@ class TestRouter < Minitest::Test
     assert_operator reached - made, :<, 0.5
   end
 
+  # A hub whose links all have frames waiting, each read in 4 ms, as
+  # ti_lfa_too_deep's F did while its area synchronised (ospflab,
+  # 2026-12-05). Read one interface after the other for FRAMES_PER_TURN
+  # frames each, a turn took 3 s, so H's hellos came 3 s apart, its
+  # neighbours' holding time, and they dropped it. Read in rounds within
+  # TURN_BUDGET, the timers run every turn of about 0.6 s, and every
+  # adjacency stays Up for the 20 s the traffic lasts.
+  def test_a_hub_with_every_link_busy_keeps_its_adjacencies
+    hub = router({ system_id: "0000.0000.0001", hostname: "h", minimum_lsp_interval: 1,
+                   interfaces: %w[hb hc hd].map { { name: _1, hello_interval: 1, hello_multiplier: 3 } } },
+                 { "hb" => "00:00:00:00:01:01", "hc" => "00:00:00:00:01:02", "hd" => "00:00:00:00:01:03" })
+    spokes = %w[b c d].each_with_index.map do |n, k|
+      router({ system_id: "0000.0000.000#{k + 2}", hostname: n, minimum_lsp_interval: 1,
+               interfaces: [{ name: "h#{n}", hello_interval: 1, hello_multiplier: 3 }] },
+             { "h#{n}" => "00:00:00:00:02:0#{k}" })
+    end
+    [hub, *spokes].each(&:start)
+    run_for(10)
+    assert hub.interfaces.all? { _1.circuits[1].up? }, "the hub's adjacencies came up"
+
+    traffic_until = @clock.now + 20
+    ip = ["0000000000a0000000000b0800", "00" * 46].join.then { [_1].pack("H*") }
+    clock = @clock
+    hub.interfaces.each do |i|
+      i.transport.define_singleton_method(:receive) do |timeout: nil|
+        frame = super(timeout: timeout)
+        next frame if frame || clock.now >= traffic_until
+
+        clock.set(clock.now + 0.004)
+        Datalink::Frame.parse(ip)
+      end
+    end
+    downs = -> { @log.events.count { |e| e.kind == :adjacency && e.data[:to].to_s != "up" && e.data[:from].to_s == "up" } }
+    before = downs.call
+    longest = 0
+    while @clock.now < traffic_until
+      t = @clock.now
+      hub.step(wait: 0.05)
+      longest = [longest, @clock.now - t].max
+      spokes.each { _1.step(wait: 0) }
+      @clock.set(@clock.now + 0.001)
+    end
+    assert_equal before, downs.call, "an adjacency left Up while every link was busy"
+    assert hub.interfaces.all? { _1.circuits[1].up? }
+    assert spokes.all? { _1.interfaces.first.circuits[1].up? }
+    assert_operator longest, :<, 1.0, "a turn of the hub's"
+  end
+
+  # A hello behind a few hundred LSPs on its link, each handled in 20 ms,
+  # as ti_lfa_too_deep's F had them in CI (2026-12-05). Handled in the
+  # order they came, FRAMES_PER_ROUND a round within TURN_BUDGET, B's
+  # hellos waited some 6 s, twice A's holding time, and A took B down
+  # while B, hearing A's hellos, kept it Up. Hellos first, A keeps B Up
+  # throughout, and still handles every LSP.
+  def test_a_hello_is_not_left_behind_the_lsps_on_its_link
+    a, b = pair
+    [a, b].each(&:start)
+    run_for(10)
+    assert a.interfaces.first.circuits[1].up?, "A's adjacency came up"
+
+    sent = []
+    b.interfaces.first.transport.define_singleton_method(:send) do |frame|
+      sent << frame.encode.b
+      super(frame)
+    end
+    b.originators[1].overload = true
+    run_for(5)
+    lsp = sent.find { ISIS::Link.isis_llc?(_1[14..]) && _1.getbyte(14 + 3 + 4) & 0x1f == ISIS::L1_LSP }
+    refute_nil lsp, "B sent its LSP"
+    300.times { a.interfaces.first.transport.enqueue(lsp) }
+
+    clock = @clock
+    handled = 0
+    a.interfaces.first.circuits[1].define_singleton_method(:receive_frame) do |frame|
+      unless ISIS::Link.hello?(frame.sdu)
+        clock.set(clock.now + 0.02)
+        handled += 1
+      end
+      super(frame)
+    end
+    downs = -> { @log.events.count { |e| e.kind == :adjacency && e.data[:from].to_s == "up" } }
+    before = downs.call
+    until @clock.now > (start ||= @clock.now) + 10
+      a.step(wait: 0.05)
+      b.step(wait: 0)
+      @clock.set(@clock.now + 0.001)
+    end
+    assert_equal before, downs.call, "an adjacency left Up while A worked through B's LSPs"
+    assert_operator handled, :>=, 300, "A handled every LSP"
+  end
+
   # An interface without carrier when the router starts is told so.
   def test_no_carrier_at_start
     a, = pair

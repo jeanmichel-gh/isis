@@ -1889,6 +1889,18 @@ hub, in CI, needed two more: one sealed copy of an LSP per second of
 lifetime for every circuit (`Pdu::Lsp#seal`, `#with_lifetime`), and a
 window, `UpdateProcess::FLOOD_WINDOW`, of 4 unacknowledged LSPs a circuit
 may have for a new one to go at once (`docs/design/lsp-flooding.md`).
+Still, on 4 CPUs the hub could take over 10 s a turn reading its 34
+interfaces one after the other, send no hello for that long, and lose
+all 33 adjacencies at once (2026-12-05: 4 of 20 runs, 2 never settling).
+`Router#step` now reads every interface's socket first, handling each
+hello as it is read, then the rest in rounds, `Router::FRAMES_PER_ROUND`
+frames from each in turn, and runs the timers once the turn has gone
+on for `Router::TURN_BUDGET`, 0.5 s. Rounds alone left a hello behind
+hundreds of LSPs past its holding time, and in CI F held 13 of 33 Up
+after 240 s. With hellos first, on 2 CPUs with FRR as S: 8 of 8
+settled, in 30 to 34 s, against master's 21 to 28 s and 1 collapse in
+8; the router calculates after each half second of work, about 800
+SPF runs to master's 500 to 650.
 
 **Left around it:**
 
