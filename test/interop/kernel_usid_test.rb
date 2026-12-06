@@ -61,6 +61,24 @@ class TestKernelUsid < Minitest::Test
     @lab.isisd("S", "show.routes").any? { _1["prefix"] == "#{d}/128" }
   end
 
+  # D may still be named by System ID when the adjacency SID is installed.
+  def end_x_to_d(rows)
+    rows.find do |row|
+      row["kind"] == "end_x" && row["interface"] == "toD" &&
+        ["D", @lab.system_id("D")].include?(row["neighbor"])
+    end
+  end
+
+  def required_sids
+    b = sids("B")
+    rows = [b.find { _1["kind"] == "end" }, end_x_to_d(b),
+            sids("D").find { _1["kind"] == "decap" }]
+    return rows if rows.all? { _1 && _1["kernel"] == "installed" }
+
+    @why = "B's uN and B-to-D uA, or D's decap SID is missing or uninstalled: #{rows.inspect}"
+    nil
+  end
+
   # 3 pings from S's loopback to D's, through a seg6 route of S's own.
   def pings(segs)
     kernel("S", "sr tunsrc set #{s}")
@@ -71,17 +89,16 @@ class TestKernelUsid < Minitest::Test
   end
 
   def test_usid_sids_in_the_kernel_and_through_them
-    assert @lab.wait_for(120) { settled? }, "the lab whole: #{@why}"
-    b = sids("B")
-    un = b.find { _1["kind"] == "end" }
-    ua = b.find { _1["kind"] == "end_x" && _1["neighbor"] == "D" }
+    ready = nil
+    assert @lab.wait_for(120) { settled? && (ready = required_sids) }, "the lab whole: #{@why}"
+    un, ua, decap = ready
     assert_equal ["fc00:0:5::/48", "End with NEXT-CSID", 16], un.values_at("prefix", "behavior", "nflen")
     assert_equal ["/64", "End.X with NEXT-CSID", 32], [ua["prefix"][/\/\d+\z/], ua["behavior"], ua["nflen"]]
     routes = kernel("B", "-6 route show proto isis")
     assert_match(%r{^fc00:0:5::/48\s+encap seg6local action End flavors next-csid lblen 32 nflen 16 dev sr0}, routes)
     assert_match(/^#{Regexp.escape(ua['prefix'])}\s+encap seg6local action End.X nh6 fe80:\S+ oif toD flavors next-csid lblen 32 nflen 32 dev toD/,
                  routes)
-    dt6 = sids("D").find { _1["kind"] == "decap" }["sid"]
+    dt6 = decap["sid"]
     assert_equal "fc00:0:3:1::", dt6
 
     # B's uA, fc00:0:5:F::, then D's End.DT6 node and function, 3:1, in
@@ -115,14 +132,18 @@ class TestKernelUsid < Minitest::Test
   end
 
   def test_the_kernel_takes_the_compressed_backup
+    ready = nil
     ok = @lab.wait_for(120) do
-      next false unless settled? && backup&.key?("sids")
+      next false unless settled? && (ready = required_sids)
+
+      @why = "S has no backup SIDs to D"
+      next false unless backup&.key?("sids")
 
       @why = "H's pings do not all reach D"
       pings_at_d(100) == 100
     end
     assert ok, "S's backup to D, and the lab whole: #{@why}"
-    ua = sids("B").find { _1["kind"] == "end_x" && _1["neighbor"] == "D" }["sid"]
+    ua = ready.fetch(1).fetch("sid")
     container = "#{ua.delete_suffix('::')}:3:1::"
     assert_equal [[container], [[ua, "fc00:0:3:1::"]], "toA"], backup.values_at("sids", "segments", "interface")
     assert_match(/^#{d}\s+encap seg6 mode encap.red segs 1 \[ #{container} \] dev toA proto isis metric 121/,
