@@ -87,6 +87,11 @@ jobs:
           working-directory: isis
           bundler-cache: true
 
+      # The wire capture's filter is tested by tcpdump itself, on a
+      # recorded frame (test/unit/wire_capture_test.rb).
+      - name: tcpdump
+        run: command -v tcpdump || (sudo apt-get update -qq && sudo apt-get install -y -qq tcpdump)
+
       - name: Unit tests
         working-directory: isis
         run: bundle exec rake test
