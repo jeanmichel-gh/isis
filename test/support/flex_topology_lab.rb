@@ -43,7 +43,8 @@ class FlexTopologyLab < TopologyLab
   end
 
   # Waits until S holds every LSP and a route to every loopback, then
-  # reads S's algorithm 128 twice, 3 s apart, until both agree.
+  # reads S's algorithm 128 twice, 3 s apart, until both agree and the
+  # repair is not { unsettled: why }.
   def settled_flex(timeout = 120)
     loopbacks = (@systems - [plr]).map { "10.255.0.#{number(_1)}/32" }
     deadline = Time.now + timeout
@@ -55,7 +56,7 @@ class FlexTopologyLab < TopologyLab
         first = flex_reading
         sleep 3
         second = flex_reading
-        return second if first == second && flooded? && whole?
+        return second if first == second && !unsettled?(second[:repair]) && flooded? && whole?
 
         readings = [first, second]
       end
@@ -130,25 +131,29 @@ class FlexTopologyLab < TopologyLab
     b = row["backup"] or return { none: true }
     return { ecmp: true } if b["ecmp"]
 
-    { first_hop: peer_of(b["interface"]), case: b["case"]&.to_sym,
-      segments: segments_of(b["labels"], peer_of(b["interface"])) }
+    hop = peer_of(b["interface"]) or return no_first_hop(b)
+    { first_hop: hop, case: b["case"]&.to_sym, segments: segments_of(b["labels"], hop) }
   end
 
   def name_of(system_id) = @systems.find { system_id(_1) == system_id }
 
   # As TopologyLab's, with algorithm 128's Node-SIDs: index 100 + N in a
-  # router's SRGB is [:node, system N].
+  # router's SRGB is [:node, system N]. An Adj-SID's neighbour named by
+  # its System ID reads as its system, and every label after a router of
+  # none of the lab's systems as unknown.
   def segments_of(labels, first_hop)
-    at = first_hop
+    at = system_named(first_hop)
     labels.map do |label|
+      next [:unknown, label] unless at
+
       index = label - srgb(at)
       if index > 100 && index < 1_000 && (n = @systems[index - 101])
         at = n
         [:node, n]
       elsif (to = isisd(at, "show.segment_routing")["adj_sids"].find { _1["label"] == label && _1["family"] == "ipv4" })
         from = at
-        at = to["neighbor"]
-        [:adj, from, at]
+        at = system_named(to["neighbor"])
+        [:adj, from, at || to["neighbor"]]
       else
         [:unknown, label]
       end
@@ -206,7 +211,7 @@ class FlexTopologyLab < TopologyLab
   def frr_flex_repair
     e = JSON.parse(vtysh("show mpls table json"))[k_label(plr, "D").to_s] or return nil
     b = Array(e["backupNexthops"]).first or return { none: true }
-    hop = peer_of(b["interface"])
+    hop = peer_of(b["interface"]) or return no_first_hop(b)
     { first_hop: hop, segments: segments_of(Array(b["outLabelStack"]).reject { _1 == 3 }, hop) }
   end
 
