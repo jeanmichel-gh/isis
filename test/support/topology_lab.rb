@@ -314,7 +314,7 @@ class TopologyLab
         first = plr_repair
         sleep 3
         second = plr_repair
-        return second if first == second && flooded?
+        return second if first == second && !unsettled?(second) && flooded?
 
         readings = [first, second]
       end
@@ -369,43 +369,64 @@ class TopologyLab
   # any other is the current router's Adj-SID, [:adj, router, neighbor].
   # A label no one owns is [:unknown, label]. Every router but the PLR is
   # an isisd, so their Adj-SIDs are asked of them.
+  #
+  # isisd names an Adj-SID's neighbour by its hostname once it holds the
+  # neighbour's LSP, and by its System ID before (Daemon::Views
+  # #segment_routing), so both are read as the system. A router that is
+  # none of the lab's systems, as nil, reads every label after it as
+  # unknown rather than asking an SRGB of nothing.
   def segments_of(labels, first_hop)
-    at = first_hop
+    at = system_named(first_hop)
     labels.map do |label|
+      next [:unknown, label] unless at
+
       base = srgb(at)
       if label >= base && label < base + 1_000 && (n = @systems[label - base - 1]) && label > base
         at = n
         [:node, n]
       elsif (to = isisd(at, "show.segment_routing")["adj_sids"].find { _1["label"] == label && _1["family"] == "ipv4" })
         from = at
-        at = to["neighbor"]
-        [:adj, from, at]
+        at = system_named(to["neighbor"])
+        [:adj, from, at || to["neighbor"]]
       else
         [:unknown, label]
       end
     end
   end
 
+  # The lab's system a router is known by, its name or its System ID, or
+  # nil for anything else.
+  def system_named(s)
+    @systems.include?(s) ? s : @systems.find { system_id(_1) == s }
+  end
+
+  # A reading settled_repair must not take: { unsettled: why }.
+  def unsettled?(reading) = reading.is_a?(Hash) && reading.key?(:unsettled)
+
   # The PLR's repair to the destination, as segments_of reads it: the
   # first hop and the segments, or { unprotected: reason } or { ecmp: true }
-  # from isisd, or { none: true } when FRR has no backup.
+  # from isisd, or { none: true } when FRR has no backup. A backup through
+  # an interface that leads to none of the lab's systems is
+  # { unsettled: why }, read again rather than taken or followed.
   def plr_repair
     r = plr_route or return nil
     if @plr_kind == :frr
       b = r["backup"] or return { none: true }
-      hop = interfaces(plr).find { _1[0] == b["interface"] }&.last
+      hop = interfaces(plr).find { _1[0] == b["interface"] }&.last or return no_first_hop(b)
       labels = b["label(s)"].to_s.split("/").filter_map { Integer(_1, exception: false) }
       { first_hop: hop, segments: segments_of(labels, hop) }
     elsif (b = r["backup"])
       return { ecmp: true } if b["ecmp"]
 
-      hop = interfaces(plr).find { _1[0] == b["interface"] }&.last
+      hop = interfaces(plr).find { _1[0] == b["interface"] }&.last or return no_first_hop(b)
       r = { first_hop: hop, case: b["case"]&.to_sym, segments: segments_of(b["labels"], hop) }
       b["fallback"] ? r.merge(fallback: true) : r
     elsif r["unprotected"]
       { unprotected: r["unprotected"].to_sym }
     end
   end
+
+  def no_first_hop(backup) = { unsettled: "backup through #{backup['interface'].inspect}, no system's link" }
 
   def vtysh(cmd)
     # vtysh reads no configuration of its own here and says so on stderr.
