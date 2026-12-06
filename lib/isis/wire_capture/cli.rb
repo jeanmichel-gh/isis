@@ -8,6 +8,14 @@ require_relative 'dissect'
 module ISIS
   module WireCapture
     class CLI
+      # IS-IS frames: DSAP and SSAP 0xfe, then IS-IS's NLPID, 0x83, after
+      # the LLC control octet. This is what libpcap's `isis` tests, but
+      # without its first test, that the 802.3 length field is at most
+      # 1500. isisd and FRR pad hellos to the link's MTU (RFC 1142 8.2.3 c
+      # and 8.4.1), so on a 9500 octet link the field holds 9500, 0x251c,
+      # which libpcap reads as an EtherType, and `isis` drops the frame.
+      FILTER = 'ether[14:2] = 0xfefe and ether[17] = 0x83'
+
       def initialize(out = $stdout)
         @out = out
       end
@@ -26,12 +34,12 @@ module ISIS
           io = options[:file] == '-' ? $stdin.binmode : File.open(options[:file], 'rb')
         else
           io, writer = IO.pipe
-          pid = Process.spawn('tcpdump', '-U', '-n', '-s', '0', '-w', '-', '-i', options[:interface], 'isis', out: writer, err: $stderr)
+          pid = Process.spawn('tcpdump', '-U', '-n', '-s', '0', '-w', '-', '-i', options[:interface], FILTER, out: writer, err: $stderr)
           writer.close
         end
         reader = Pcap::Reader.new(io)
         raise ArgumentError, "IS-IS capture requires Ethernet, got link type #{reader.link}" unless reader.link == 1
-        @out.puts JSON.generate(capture: { interface: options[:interface], filter: 'isis', link: 'ethernet', unit: 'frame' })
+        @out.puts JSON.generate(capture: { interface: options[:interface], filter: FILTER, link: 'ethernet', unit: 'frame' })
         seq = 0
         reader.each do |record|
           seq += 1

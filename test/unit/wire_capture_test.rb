@@ -47,4 +47,47 @@ class TestWireCapture < Minitest::Test
       assert_empty lines.last['packet']['errors']
     end
   end
+
+  # A hello isisd padded to bfd-lab's 9500 octet MTU, recorded on r1's
+  # eth1 (2026-12-06), the whole Ethernet frame. Its 802.3 length field
+  # holds 9500, 0x251c, which libpcap reads as an EtherType, so the filter
+  # `isis` drops it.
+  JUMBO = [File.read(File.expand_path('../fixtures/isis4r-p2p-hello-mtu-9500-frame.hex', __dir__)).strip].pack('H*').freeze
+
+  # A classic Ethernet PCAP of +frames+.
+  def pcap(file, *frames)
+    file.binmode
+    file.write([0xa1b2c3d4, 2, 4, 0, 0, 65535, 1].pack('VvvVVVV'))
+    frames.each { file.write([1, 0, _1.bytesize, _1.bytesize].pack('V4') + _1) }
+    file.flush
+  end
+
+  def test_decodes_a_hello_padded_past_1500_octets
+    require 'tempfile'
+    output = StringIO.new
+    Tempfile.create(['wire', '.pcap']) do |file|
+      pcap(file, JUMBO)
+      assert_equal 0, ISIS::WireCapture::CLI.new(output).run(['capture', '-r', file.path])
+    end
+    packet = JSON.parse(output.string.lines.last)['packet']
+    assert_equal 9514, packet['length']
+    assert_match(/P2P hello l1/, packet['summary'])
+    assert_empty packet['errors']
+    ethernet = packet['fields'].first
+    assert_equal 9500, ethernet['children'].find { _1['name'] == 'length' }['value']
+    assert_equal 9514, packet['fields'].sum { _1['length'] }
+  end
+
+  def test_filter_takes_frames_of_any_length_and_nothing_else
+    skip 'needs tcpdump' unless system('command -v tcpdump >/dev/null 2>&1')
+    require 'tempfile'
+    ipv4 = ['0180c2000014020000000001', '0800', '4500001c', 'fefe0383' * 4].join
+    Tempfile.create(['wire', '.pcap']) do |file|
+      pcap(file, JUMBO, frame, [ipv4].pack('H*'))
+      kept = IO.popen(['tcpdump', '-r', file.path, '-w', '-', ISIS::WireCapture::CLI::FILTER], 'rb', err: File::NULL) do |io|
+        ISIS::WireCapture::Pcap::Reader.new(io).each.map(&:length)
+      end
+      assert_equal [9514, frame.bytesize], kept
+    end
+  end
 end
