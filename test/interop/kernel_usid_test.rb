@@ -50,12 +50,27 @@ class TestKernelUsid < Minitest::Test
   def d = @lab.loopback6("D")
   def s = @lab.loopback6("S")
 
-  # Every isisd has its SIDs in its kernel, and S a route to D.
+  # Every isisd has its SIDs in its kernel, an End.X toward each of its
+  # neighbours, each named by its hostname, and S a route to D.
+  #
+  # The End.X SIDs are waited for by name: an End.X comes with its
+  # adjacency, and show.srv6 names its neighbour by hostname only once
+  # the neighbour's LSP is in the database, by system ID before. Measured
+  # 2026-12-06 on ospflab, six runs: the rest held 1.3 to 2.7 s after
+  # start and B's End.X toward D came 0.07 to 0.12 s later; in one run B
+  # named A 0000.0000.0004 at that moment. Without this wait the test
+  # read B's SIDs in that window, and found no End.X named D (CI, three
+  # runs in a row from e43d011).
   def settled?
     @lab.systems.each do |n|
-      left = sids(n).reject { _1["kernel"] == "installed" }
+      own = sids(n)
+      left = own.reject { _1["kernel"] == "installed" }
       @why = "#{n}'s SIDs not in its kernel: #{left}"
       return false unless left.empty?
+
+      named = own.select { _1["kind"] == "end_x" }.map { _1["neighbor"] }.sort
+      @why = "#{n}'s End.X SIDs name #{named}, not each neighbour by hostname"
+      return false unless named == @lab.interfaces(n).map(&:last).sort
     end
     @why = "S has no route to D"
     @lab.isisd("S", "show.routes").any? { _1["prefix"] == "#{d}/128" }
