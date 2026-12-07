@@ -90,4 +90,68 @@ class TestWireCapture < Minitest::Test
       assert_equal [9514, frame.bytesize], kept
     end
   end
+  # +f+ under VLAN tags written in the frame: 0x8100 alone, or 0x88a8
+  # then 0x8100 for QinQ.
+  def tagged(f, *vids)
+    tags = vids.each_with_index.map { |v, i| [i.zero? && vids.size > 1 ? 0x88a8 : 0x8100, v].pack('nn') }
+    f[0, 12] + tags.join + f[12..]
+  end
+
+  # The filter read the LLC header at a fixed offset, so tcpdump dropped
+  # IS-IS with a tag written in the frame (measured with tcpdump 4.99.5).
+  def test_filter_takes_tagged_frames
+    skip 'needs tcpdump' unless system('command -v tcpdump >/dev/null 2>&1')
+    require 'tempfile'
+    ipv4 = ['0180c2000014020000000001', '0800', '4500001c', 'fefe0383' * 4].join
+    Tempfile.create(['wire', '.pcap']) do |file|
+      pcap(file, frame, tagged(frame, 100), tagged(frame, 10, 200), tagged([ipv4].pack('H*'), 100))
+      kept = IO.popen(['tcpdump', '-r', file.path, '-w', '-', ISIS::WireCapture::CLI::FILTER], 'rb', err: File::NULL) do |io|
+        ISIS::WireCapture::Pcap::Reader.new(io).each.map(&:length)
+      end
+      assert_equal [frame.bytesize, frame.bytesize + 4, frame.bytesize + 8], kept
+    end
+  end
+
+  # On any, tcpdump 4.99.5 writes Linux cooked v2, link type 276, which
+  # the helper refused; it asks for v1, whose header is 16 octets.
+  def test_any_takes_linux_cooked_v1
+    assert_equal ['tcpdump', '-U', '-n', '-s', '0', '-y', 'LINUX_SLL', '-w', '-', '-i', 'any', ISIS::WireCapture::CLI::FILTER_ANY],
+                 ISIS::WireCapture::CLI.tcpdump('any')
+    assert_equal ['tcpdump', '-U', '-n', '-s', '0', '-w', '-', '-i', 'eth1', ISIS::WireCapture::CLI::FILTER],
+                 ISIS::WireCapture::CLI.tcpdump('eth1')
+  end
+
+  # Linux cooked v1 as tcpdump wrote it on any (measured): the protocol
+  # holds the 802.3 length, or 0x8100 and the tag tcpdump puts back.
+  def cooked(f, vlan: nil)
+    head = [4, 1, 6].pack('nnn') + f[6, 6] + "\0\0".b
+    vlan ? head + [0x8100, vlan].pack('nn') + f[12..] : head + f[12..]
+  end
+
+  def test_decodes_linux_cooked_with_and_without_a_tag
+    [cooked(frame), cooked(frame, vlan: 100)].each do |bytes|
+      result = ISIS::WireCapture::Dissect.frame(bytes, link: :sll)
+      assert_match(/L1 PSNP/, result[:summary])
+      assert_empty result[:errors]
+      assert_equal bytes.bytesize, result[:fields].sum { _1[:length] }
+      assert_equal 'Linux cooked capture', result[:fields].first[:name]
+    end
+    vlan = ISIS::WireCapture::Dissect.frame(cooked(frame, vlan: 100), link: :sll)[:fields].find { _1[:name] == 'VLAN' }
+    assert_equal [16, 4], [vlan[:offset], vlan[:length]]
+  end
+
+  def test_cli_reads_linux_cooked_pcap
+    require 'tempfile'
+    Tempfile.create do |file|
+      file.binmode
+      file.write([0xa1b2c3d4, 2, 4, 0, 0, 65535, 113].pack('VvvVVVV'))
+      file.write([1, 0, cooked(frame).bytesize, cooked(frame).bytesize].pack('V4') + cooked(frame))
+      file.flush
+      output = StringIO.new
+      assert_equal 0, ISIS::WireCapture::CLI.new(output).run(['capture', '-i', 'any', '-r', file.path])
+      lines = output.string.lines.map { JSON.parse(_1) }
+      assert_equal ['sll', ISIS::WireCapture::CLI::FILTER_ANY], lines.first['capture'].values_at('link', 'filter')
+      assert_match(/L1 PSNP/, lines.last['packet']['summary'])
+    end
+  end
 end

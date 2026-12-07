@@ -15,20 +15,35 @@ module ISIS
 
       # The protocol parser owns meaning. This adapter adds frame offsets,
       # keeping undecodable and truncated bytes visible rather than dropping them.
-      def frame(bytes)
+      # +link+ is :ethernet, or :sll for Linux cooked v1, as tcpdump writes
+      # on any: a 16 octet header whose protocol holds the 802.3 length, or
+      # 0x8100 before a tag tcpdump puts back.
+      def frame(bytes, link: :ethernet)
         fields = []
         errors = []
         decoded = nil
         summary = 'IS-IS frame'
         begin
-          raise ArgumentError, 'truncated Ethernet header' if bytes.bytesize < 14
-          fields << field('Ethernet', 0, 14, nil, [
-            field('destination', 0, 6, bytes[0, 6].unpack1('H*')),
-            field('source', 6, 6, bytes[6, 6].unpack1('H*')),
-            field('length', 12, 2, bytes[12, 2].unpack1('n'))
-          ])
-          at = 14
-          # VLAN tags precede the 802.3 length and LLC header.
+          if link == :sll
+            raise ArgumentError, 'truncated Linux cooked header' if bytes.bytesize < 16
+            fields << field('Linux cooked capture', 0, 16, nil, [
+              field('packet type', 0, 2, bytes[0, 2].unpack1('n')),
+              field('link type', 2, 2, bytes[2, 2].unpack1('n')),
+              field('address length', 4, 2, bytes[4, 2].unpack1('n')),
+              field('address', 6, 8, bytes[6, 8].unpack1('H*')),
+              field('protocol', 14, 2, bytes[14, 2].unpack1('n'))
+            ])
+            at = 16
+          else
+            raise ArgumentError, 'truncated Ethernet header' if bytes.bytesize < 14
+            fields << field('Ethernet', 0, 14, nil, [
+              field('destination', 0, 6, bytes[0, 6].unpack1('H*')),
+              field('source', 6, 6, bytes[6, 6].unpack1('H*')),
+              field('length', 12, 2, bytes[12, 2].unpack1('n'))
+            ])
+            at = 14
+          end
+          # VLAN tags precede the 802.3 length and LLC header, in both.
           while [0x8100, 0x88a8].include?(bytes[at - 2, 2].unpack1('n'))
             raise ArgumentError, 'truncated VLAN tag' if at + 4 > bytes.bytesize
             fields << field('VLAN', at, 4, bytes[at, 4].unpack1('H*'))
