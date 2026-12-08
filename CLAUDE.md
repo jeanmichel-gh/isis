@@ -2583,7 +2583,13 @@ decisions here as they are made.
    `interop (TI-LFA, PART)` job each (`rake fault_matrix_measure`, 25.5
    min one after another on 2026-12-08), and its `fault matrix` job
    writes the document from their cells (`rake fault_matrix_render`) and
-   keeps it as an artifact; `rake interop` leaves the eight out. On this machine, loaded by other
+   keeps it as an artifact. The three topology files' FRR half,
+   `test_frr_*` (FRR's isisd as the PLR), runs only on Mondays at 05:00
+   UTC and by hand, in `interop (TI-LFA weekly, PART)`: routescope's
+   `protocol-conventions.md` amendment 1's stage 4, the owner's decision
+   (2026-12-08). So a pull request's document shows those cells "not
+   run", and the Monday run's has them all. `rake interop` leaves the
+   eight out. On this machine, loaded by other
    work, ti_lfa_too_deep's 33 routers lost their adjacencies
    (2026-11-23), so the document in the repository comes from CI.
 

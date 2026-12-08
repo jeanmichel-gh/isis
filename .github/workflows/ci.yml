@@ -5,6 +5,10 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
+  # Mondays, on master: everything, and interop-ti-lfa-weekly, FRR as the
+  # router under test in TI-LFA's topologies, which no pull request runs.
+  schedule:
+    - cron: '0 5 * * 1'
 
 permissions:
   contents: read
@@ -196,6 +200,14 @@ jobs:
   # ti_lfa_too_deep a machine to itself, and the fault-matrix job below
   # puts the document together from their cells. The list is the
   # Rakefile's FAULT_MATRIX, held equal by test/docs/ci_fault_matrix_test.rb.
+  #
+  # The three topology files' FRR half, test_frr_* (FRR's isisd as the
+  # PLR, held to what FRR 10.5.1 did), runs weekly in
+  # interop-ti-lfa-weekly (routescope's protocol-conventions.md, amendment
+  # 1's stage 4; the owner's decision, 2026-12-08); here they run the
+  # rest (-e /^test_frr_/). A pull request's document shows those FRR
+  # cells "not run"; the Monday run's has them all. The data files send
+  # each entry to isisd and FRR in one test and one lab, so they stay.
   interop-ti-lfa:
     name: interop (TI-LFA, ${{ matrix.part }})
     needs: changes
@@ -207,12 +219,12 @@ jobs:
       matrix:
         include:
           - { part: sr, file: test/interop/frr_sr_fault_test.rb }
-          - { part: topology, file: test/interop/frr_ti_lfa_test.rb }
+          - { part: topology, file: test/interop/frr_ti_lfa_test.rb, args: -e /^test_frr_/ }
           - { part: packet, file: test/interop/kernel_ti_lfa_test.rb }
           - { part: flex, file: test/interop/frr_flex_fault_test.rb }
-          - { part: flex-topology, file: test/interop/frr_flex_algo_topology_test.rb }
+          - { part: flex-topology, file: test/interop/frr_flex_algo_topology_test.rb, args: -e /^test_frr_/ }
           - { part: srv6, file: test/interop/frr_srv6_fault_test.rb }
-          - { part: srv6-topology, file: test/interop/frr_srv6_ti_lfa_test.rb }
+          - { part: srv6-topology, file: test/interop/frr_srv6_ti_lfa_test.rb, args: -e /^test_frr_/ }
           - { part: srv6-flex-topology, file: test/interop/srv6_flex_algo_topology_test.rb }
     steps:
       - uses: actions/checkout@v6
@@ -266,6 +278,91 @@ jobs:
         run: >-
           sudo -E env "PATH=$PATH" ISIS_FRR=1 ISIS_DIAG_DIR="$GITHUB_WORKSPACE/diag"
           ISIS_MATRIX_FILES="${{ matrix.file }}" ISIS_MATRIX_OUT="$GITHUB_WORKSPACE/cells"
+          ISIS_INTEROP_ARGS="${{ matrix.args }}"
+          bundle exec rake fault_matrix_measure
+      - name: Keep the cells
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fault-matrix-cells-${{ matrix.part }}
+          path: cells
+          if-no-files-found: ignore
+      - name: Keep the SRv6 lab's diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: srv6-lab-diagnostics-${{ matrix.part }}
+          path: diag
+          if-no-files-found: ignore
+
+
+  # FRR's half of TI-LFA's topology files: on the Monday run and by hand.
+  interop-ti-lfa-weekly:
+    name: interop (TI-LFA weekly, ${{ matrix.part }})
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: topology-frr, file: test/interop/frr_ti_lfa_test.rb, args: -n /^test_frr_/ }
+          - { part: flex-topology-frr, file: test/interop/frr_flex_algo_topology_test.rb, args: -n /^test_frr_/ }
+          - { part: srv6-topology-frr, file: test/interop/frr_srv6_ti_lfa_test.rb, args: -n /^test_frr_/ }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: isis
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: jeanmichel-gh/datalink-socket
+          path: datalink-socket
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: jeanmichel-gh/bfd4r
+          path: bfd4r
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          working-directory: isis
+          bundler-cache: true
+      - name: Install FRR and iproute2
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq frr iproute2
+      - name: FRR version
+        run: /usr/lib/frr/isisd --version | head -1
+      # As in the FRR job: 26.04's AppArmor profile keeps the lab's isisd
+      # from its pid file.
+      - name: Unload the isisd AppArmor profile
+        run: |
+          if [ -f /etc/apparmor.d/isisd ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/isisd
+            echo "isisd profile unloaded"
+          else
+            echo "no isisd profile"
+          fi
+      # kernel_ti_lfa_test.rb pushes labels, as the FRR job's tests do.
+      - name: Load the MPLS modules
+        run: |
+          if ! sudo modprobe mpls_iptunnel 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe mpls_iptunnel
+          fi
+          sudo modprobe mpls_router
+          lsmod | grep '^mpls'
+      # ISIS_DIAG_DIR: the SRv6 topologies' lab writes how the runner and
+      # each isisd fare while it settles, and on a failure what each waits
+      # on and every log (test/support/srv6_topology_lab.rb, #169).
+      - name: The fault matrix, ${{ matrix.part }}
+        working-directory: isis
+        run: >-
+          sudo -E env "PATH=$PATH" ISIS_FRR=1 ISIS_DIAG_DIR="$GITHUB_WORKSPACE/diag"
+          ISIS_MATRIX_FILES="${{ matrix.file }}" ISIS_MATRIX_OUT="$GITHUB_WORKSPACE/cells"
+          ISIS_INTEROP_ARGS="${{ matrix.args }}"
           bundle exec rake fault_matrix_measure
       - name: Keep the cells
         if: always()
@@ -287,7 +384,7 @@ jobs:
   # too, so the document shows what the others found.
   fault-matrix:
     name: fault matrix
-    needs: [changes, interop-ti-lfa]
+    needs: [changes, interop-ti-lfa, interop-ti-lfa-weekly]
     if: always() && needs.changes.outputs.reuse != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -409,7 +506,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [changes, test, interop-frr, interop-ti-lfa, fault-matrix, interop-srl, lab-containerlab]
+    needs: [changes, test, interop-frr, interop-ti-lfa, interop-ti-lfa-weekly, fault-matrix, interop-srl, lab-containerlab]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -425,6 +522,7 @@ jobs:
           echo "test: ${{ needs.test.result }}"
           echo "interop-frr: ${{ needs.interop-frr.result }}"
           echo "interop-ti-lfa: ${{ needs.interop-ti-lfa.result }}"
+          echo "interop-ti-lfa-weekly: ${{ needs.interop-ti-lfa-weekly.result }}"
           echo "fault-matrix: ${{ needs.fault-matrix.result }}"
           echo "interop-srl: ${{ needs.interop-srl.result }}"
           echo "lab-containerlab: ${{ needs.lab-containerlab.result }}"
@@ -432,6 +530,8 @@ jobs:
           test "${{ needs.interop-frr.result }}" = "success"
           test "${{ needs.interop-ti-lfa.result }}" = "success"
           test "${{ needs.fault-matrix.result }}" = "success"
+          # Skipped but on the Monday run and by hand.
+          case "${{ needs.interop-ti-lfa-weekly.result }}" in success|skipped) ;; *) exit 1 ;; esac
           test "${{ needs.interop-srl.result }}" = "success"
           test "${{ needs.lab-containerlab.result }}" = "success"
       - name: Record the pass
