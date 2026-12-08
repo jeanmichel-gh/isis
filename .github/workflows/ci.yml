@@ -225,7 +225,10 @@ jobs:
           - { part: flex-topology, file: test/interop/frr_flex_algo_topology_test.rb, args: -e /^test_frr_/ }
           - { part: srv6, file: test/interop/frr_srv6_fault_test.rb }
           - { part: srv6-topology, file: test/interop/frr_srv6_ti_lfa_test.rb, args: -e /^test_frr_/ }
-          - { part: srv6-flex-topology, file: test/interop/srv6_flex_algo_topology_test.rb }
+          # 16 tests, isisd alone, 211 s on #200's run, the longest part
+          # but one: two runners, 8 tests each.
+          - { part: srv6-flex-topology-1, file: test/interop/srv6_flex_algo_topology_test.rb, args: "-n /^test_isisd_fa_(delay|exclude|include|last|link|no_fad)/" }
+          - { part: srv6-flex-topology-2, file: test/interop/srv6_flex_algo_topology_test.rb, args: "-e /^test_isisd_fa_(delay|exclude|include|last|link|no_fad)/" }
     steps:
       - uses: actions/checkout@v6
         with:

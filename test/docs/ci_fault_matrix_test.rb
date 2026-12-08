@@ -26,7 +26,7 @@ class TestCiFaultMatrix < Minitest::Test
 
   def test_ci_runs_every_fault_matrix_file
     parts = ci.dig("jobs", "interop-ti-lfa", "strategy", "matrix", "include") or flunk "no matrix in interop-ti-lfa"
-    assert_equal rakefile_list.sort, parts.map { _1.fetch("file") }.sort
+    assert_equal rakefile_list.sort, parts.map { _1.fetch("file") }.uniq.sort
   end
 
   def test_each_part_has_its_own_name
