@@ -540,6 +540,9 @@ fault_matrix_measure` with `ISIS_MATRIX_FILES` naming the file and
 `ISIS_MATRIX_OUT` a directory for its cells, then `rake
 fault_matrix_render` writes the document from every part's cells.
 `rake fault_matrix` does both on one machine, one file at a time.
+`srv6_flex_algo_topology_test.rb`, 16 tests and the longest part left
+on a pull request, runs on two runners, 8 tests each, by `-n` and `-e`
+with one pattern.
 `ISIS_INTEROP_ARGS` passes minitest's own filters to every file.
 
 The three topology files' FRR half, `test_frr_*`, FRR's isisd as the
