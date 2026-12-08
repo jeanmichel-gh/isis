@@ -1,7 +1,7 @@
 # Numbering End.X SIDs in a fixed order
 
-Status: draft, 2026-12-08, waiting for the owner. No code until it is
-approved.
+Status: revised 2026-12-08 after the owner's review (option 4, with
+changes A and B), waiting for the owner's approval. No code until then.
 
 ## The problem
 
@@ -144,46 +144,186 @@ FRR 10.7.1 does this.
 Order by default, a number where one is given. A given number is taken
 first; the others fill from 2, skipping it.
 
-## Recommended
 
-Option 4, for End.X only. It removes the race with no change to any
-named SID, and lets a lab pin a SID that must not move when its
-interfaces change.
+## Decision
 
-With a fixed number, isisd could set RFC 9352's P flag: the SID stays
-the same across restart and flap. That is question 2.
+The owner chose option 4 on 2026-12-08, with two changes from the
+first draft: functions are reserved and checked before any adjacency
+comes up (A), and the lab pins the SIDs its scenarios name (B). The
+design below is the revised one.
 
-## Tests that would have caught it
+## Design
 
-- A unit test on `Originator`: two point-to-point circuits whose
-  adjacencies come Up in the reverse of config order, in two builds.
-  Today the second circuit gets 2. It should get 3.
-- The same with a restart: a new `Srv6::Local` and the other up order
-  give the same SIDs.
-- A property test: every up order of three adjacencies gives the same
-  functions.
-- In the lab, `locators.yml` names r1's and r3's End.X SIDs by
-  neighbour. With a race they fail 1 run in 24, which is too rare to
-  rely on, so the unit tests come first.
-- routescope's `test/e2e/srv6_test.rb` back to one order.
+### Which interfaces are numbered
+
+- A point-to-point interface gets one End.X function per locator. The
+  function belongs to the configured link, not to the neighbour.
+- `end_x: N`, an integer of 2 or more, pins it. `end_x: true` or no
+  key numbers it automatically. `end_x: false` takes no function.
+- A broadcast interface keeps first build, as today: one function per
+  `[circuit, neighbour System ID]`, the lowest free one. RFC 9352 8.2
+  carries the neighbour's System-ID in each LAN End.X SID, and "many
+  neighbors may exist on a given LAN". There is no way to pin one
+  neighbour yet, so `end_x: N` on a broadcast interface is refused at
+  load, as `ti_lfa` is on one today (`router.rb`).
+
+### Reserved at load (review A)
+
+Today point-to-point and LAN End.X SIDs share one pool per locator
+(`Srv6::Local#function`). A LAN neighbour Up first could take a
+function a point-to-point link should have. So every point-to-point
+function is fixed when `Srv6::Local` is built, before any adjacency:
+
+1. Every pin is taken first. Two interfaces with the same `N` are
+   refused.
+2. The other point-to-point interfaces, in `interfaces` order, take the
+   lowest function from 2 not pinned.
+3. What is left is the LAN pool, given out at first build per
+   `[circuit, neighbour]`, as today.
+
+The reservation is the same for every locator. A locator's function
+field is `function` bits wide (`Locator#sid`). Each reserved function
+must fit every locator that may originate End.X SIDs, not only the
+first of each algorithm. `adjacency_locator` takes the first locator
+of an algorithm, and `policy.srv6` can change which one that is:
+
+- At load, a locator too narrow for the highest reserved function is
+  refused, naming the locator, the interface and the function.
+- `policy.srv6`'s `advertise` (`Srv6::Local#advertise`) checks a new
+  locator the same way, and refuses it with the same message before
+  anything changes.
+- `withdraw` needs no check: every locator left was checked.
+
+Functions 0 and 1 stay End and End.DT6, so `N` under 2 is refused.
+
+### When the LAN pool runs out
+
+Today `function` raises `Error` when a locator's function bits are
+used up. Instead, a LAN neighbour with no function left gets no LAN
+End.X SID at that locator. Its adjacency, and every other SID, are
+still advertised. isisd logs it once at warn, event kind `srv6`, with
+the circuit, the neighbour and the locator, and `show.srv6` lists it
+under a `no_function` key. It is tried again at each build, so a
+function freed by a restart or a wider locator is taken.
+
+### Flap, restart and a new neighbour
+
+| Event | Point-to-point | LAN |
+| --- | --- | --- |
+| Adjacency flaps | Kept | Kept, as today |
+| isisd restarts | Kept: the config fixes it | Given again by first build |
+| An interface added to the config | Pinned ones kept; automatic ones after it move | Given again by first build |
+| A new neighbour on the link | Kept: the link's function | A new function from the pool |
+
+A new neighbour on a point-to-point link takes the link's SID. A SID
+list that names it steers to the new peer once its adjacency is Up.
+In between, with no adjacency Up, the SID is withdrawn from the LSP
+and from the kernel (`Spf::Srv6#own_sids` keeps an End.X only for an
+adjacency Up). When the new adjacency comes Up, `Forwarding::Srv6Table`
+sees another next hop (`same?` compares `address6`) and installs it
+again. For that, `Srv6::Local#sids` names the circuit's current
+neighbour, while the function stays the circuit's.
+
+### The P flag
+
+RFC 9352 8.1: "When set, the P-flag indicates that the SID is
+persistently allocated, i.e., the SID value remains consistent across
+router restart and/or interface flap."
+
+- A pinned point-to-point End.X SID sets P, once the restart and flap
+  tests below pass.
+- Automatic point-to-point and LAN SIDs keep P clear in this first
+  version. An automatic SID moves when an interface is added before
+  it.
+
+### SR-MPLS Adj-SIDs
+
+They race the same way (`SegmentRouting#adj_label`, lowest free SRLB
+label at first build). They get a specification of their own, on the
+same principle: fixed by default, pinned where wanted. It has its own
+rules for the SRLB's bounds, label collisions, and RFC 8667 2.2.1's P
+flag ("When the P-Flag is set, the Adj-SID MUST be persistent").
+
+## Pins in the lab (review B)
+
+Interface order alone gives r4, r5 and r6 their SIDs today. Adding or
+disabling an earlier interface would still move them. So every
+isisd End.X SID that a scenario, a SID list or a test names is pinned
+with `end_x: N` in `isis4r-srv6`:
+
+| Node | Interface | Neighbour | Pin | SID |
+| --- | --- | --- | --- | --- |
+| r1 | eth1 | r2 | 2 | `fc00:0:1:2::` |
+| r1 | eth2 | f1 | 3 | `fc00:0:1:3::` |
+| r3 | eth1 | r2 | 2 | `fc00:0:3:2::` |
+| r3 | eth2 | f2 | 3 | `fc00:0:3:3::` |
+| r4 | eth1 | f2 | 2 | `fc00:0:4:2::` |
+| r4 | eth2 | r5 | 3 | `fc00:0:4:3::` |
+| r4 | eth3 | s1 | 4 | `fc00:0:4:4::` |
+| r5 | eth1 | r4 | 2 | `fc00:0:5:2::` |
+| r5 | eth2 | r6 | 3 | `fc00:0:5:3::` |
+| r5 | eth3 | r2 | 4 | `fc00:0:5:4::` |
+| r6 | eth1 | r5 | 2 | `fc00:0:6:2::` |
+
+r2's End.X SIDs are named nowhere and stay automatic. r1's and r3's
+are named once step 3 adds them to `locators.yml`. f1's and f2's are
+FRR's, which cannot be pinned (FRR 10.7.1 has no setting); their
+numbers still rest on the lab's start order, so the start delays stay.
+
+## Tests
+
+- `Srv6::Local`: two point-to-point circuits Up in the reverse of
+  config order, in two builds, get 2 and 3 in config order. Today the
+  second gets 2.
+- A pin: `end_x: 5` on the first interface, the second gets 2.
+- A LAN neighbour Up before any point-to-point adjacency does not take
+  a reserved function.
+- Every up order of three point-to-point adjacencies gives the same
+  functions (a property test).
+- Refused at load: two equal pins, a pin under 2, a pin on a broadcast
+  interface, a reserved function that does not fit a locator.
+  `policy.srv6` refusing a locator too narrow, with nothing changed.
+- The LAN pool used up: the neighbour's SID left out, one warning, the
+  other SIDs still sent.
+- Restart and flap: a new `Srv6::Local` from the same config, and an
+  adjacency down and Up, give the same full IPv6 SID; a pinned one
+  carries P, an automatic one does not.
+- A new neighbour on a point-to-point link: the LSP withdraws the SID
+  while no adjacency is Up, then sends the same SID; the kernel's
+  End.X is removed, then installed again with the new peer's next hop
+  (`test/interop`, in namespaces).
+- The lab: `locators.yml` names r1's and r3's End.X SIDs by neighbour.
 
 ## Steps, once approved
 
-1. `Srv6::Local` takes the ordered list of circuits that may carry an
-   End.X SID, and `end_x:` as a number. The unit tests above.
-2. The simulator numbers its links the same way; `end_x_change` still
+1. `Srv6::Local`: the reservation, `end_x: N`, the checks at load and
+   in `advertise`, the LAN pool's warning, the function per
+   point-to-point circuit, and P on pins. Unit tests.
+2. The new-neighbour and restart tests, and the kernel check in
+   `test/interop`.
+3. The simulator numbers its links the same way; `end_x_change` still
    moves the base.
-3. `locators.yml` names r1's and r3's End.X SIDs. The lab's start
-   delays stay, since the FRR nodes still number by first Up.
-4. routescope: the e2e test back to one order, in its own pull request.
+4. `isis4r-srv6`: the pins above, and r1's and r3's End.X SIDs in
+   `locators.yml`.
+5. routescope, in one pull request: the isis pin in
+   `.github/ci-dependencies.json` moved to the merged commit, and
+   `test/e2e/srv6_test.rb`'s sorted lists (lines 97 to 103 at
+   9a2f9e1) replaced by r1's SIDs checked against their neighbours.
+6. Adj-SIDs: their own specification.
 
-## Questions for the owner
+## Questions, answered by the owner on 2026-12-08
 
-1. Which option: 1, 2, 3 or 4?
-2. With a fixed number, set the P flag on End.X SIDs?
-3. A LAN interface: a block of functions per interface, or first build
-   within it?
-4. SR-MPLS Adj-SID labels race the same way. Same rule for them, here
-   or in a spec of their own?
-5. A neighbour replaced on a point-to-point link: keep the link's
-   function (as option 2 does), or give a new one as today?
+1. Which option? **4**: configured point-to-point order by default,
+   `end_x: N` for SIDs that operators or scenarios rely on. Pins are
+   reserved first; `end_x: false` takes no function.
+2. The P flag? **Set on pinned point-to-point SIDs**, once the restart
+   and flap tests pass and show the full IPv6 SID survives both. Clear
+   on automatic and LAN SIDs in the first version.
+3. A LAN interface? **First build**, per `[circuit, neighbour System
+   ID]`, from the locator's unreserved functions. `end_x: N` on a
+   broadcast interface is refused until one neighbour can be pinned.
+4. SR-MPLS Adj-SIDs? **A specification of their own**, on the same
+   principle, with their own rules for the SRLB, collisions and P.
+5. A new neighbour on a point-to-point link? **Keep the link's
+   function.** A SID list steers to the new peer once it is Up; test
+   the LSP's withdrawal and the kernel's next hop through the change.
