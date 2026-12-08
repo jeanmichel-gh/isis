@@ -1,7 +1,7 @@
 # Numbering End.X SIDs in a fixed order
 
-Status: revised 2026-12-08 after the owner's review (option 4, with
-changes A and B), waiting for the owner's approval. No code until then.
+Status: approved by the owner 2026-12-08: option 4, with changes A
+and B. Step 1 is in its own pull request.
 
 ## The problem
 
