@@ -250,7 +250,8 @@ module ISIS
       # "on", "off" without forwarding, or "refused" with +kernel_reason+
       # when the host has no SRv6 dummy; with "on", each SID's +kernel+ is
       # "installed", "refused" by the kernel, or "none". +msds+ are the
-      # Node MSDs sent in TLV 242.
+      # Node MSDs sent in TLV 242. +no_function+, only when there is one,
+      # lists the LAN neighbours left with no End.X function.
       def srv6
         local = @router.srv6 or return { enabled: false }
         names = hostnames
@@ -280,6 +281,7 @@ module ISIS
           end,
           interface: local.interface, decap: local.decap, receive_policy: local.receive_policy.to_s, **kernel,
           msds: Srv6::Local::MSDS.map { |t, v| { type: t, name: SubTlv::Msd::TYPES[t], value: v } }, sids: own,
+          **(local.no_function.empty? ? {} : { no_function: local.no_function }),
           levels: @router.levels.to_h do |l|
             table = @router.decisions[l].srv6_table
             nodes = (table&.nodes || {}).map do |node, n|

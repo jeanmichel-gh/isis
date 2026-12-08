@@ -78,7 +78,11 @@ module ISIS
   #                                 during-adjacency-formation, or disabled,
   #                                 as FRR's `isis hello padding`
   #       adj_sid: true             false: no Adj-SID for its adjacencies
-  #       end_x: true               false: no SRv6 End.X SID for them
+  #       end_x: true               false: no SRv6 End.X SID for them; an
+  #                                 Integer, 2 or more, pins a point-to-point
+  #                                 link's End.X function, with P set;
+  #                                 otherwise the links are numbered in
+  #                                 this order (docs/design/endx-numbering.md)
   #       bfd: false                true: BFD for its adjacencies, through
   #                                 bfdd4r, with TLV 148 (RFC 6213)
   #       bfd_tlv: true             true or false: what TLV 148 says,
@@ -183,6 +187,7 @@ module ISIS
         end
 
         ti_lfa(i, name, network, config)
+        end_x(i, name, network)
         link_attributes(i, name, config)
         i.merge(name: name, network: network)
       end
@@ -217,6 +222,21 @@ module ISIS
         raise ArgumentError, "interface #{name}: ti_lfa needs segment_routing or srv6"
       end
       raise ArgumentError, "interface #{name}: ti_lfa protects point-to-point interfaces" if network == "broadcast"
+    end
+
+    # Refuses an end_x that is not true, false or a function of 2 or more,
+    # and a pin on a broadcast interface, where one function per neighbour
+    # cannot be pinned yet (docs/design/endx-numbering.md).
+    def self.end_x(interface, name, network)
+      v = interface[:end_x]
+      return if v.nil? || v == true || v == false
+
+      first = Srv6::Local::FIRST_END_X
+      unless v.is_a?(Integer) && v >= first
+        raise ArgumentError, "interface #{name}: end_x is true, false or a function of #{first} or more, not #{v.inspect}"
+      end
+      raise ArgumentError, "interface #{name}: end_x pins a point-to-point link's function; a broadcast one takes none" \
+        if network == "broadcast"
     end
 
     # Refuses link attributes that cannot be sent, naming why.
@@ -609,7 +629,7 @@ module ISIS
       @srv6 = Srv6::Local.from_config(@config[:srv6], ipv6: protocols.include?(:ipv6), router_id: @config[:router_id],
                                       prefixes: @config.fetch(:prefixes, []),
                                       ipv6_prefixes: @config.fetch(:ipv6_prefixes, []), no_end_x: circuits_without(:end_x),
-                                      algorithms: @flex_config.algorithms)
+                                      algorithms: @flex_config.algorithms, links: end_x_links, log: @log)
       @flex_algos = {}
       @levels.each do |level|
         @databases[level] = Database.new(level: level, clock: @clock, scheduler: @scheduler, log: @log)
@@ -809,6 +829,16 @@ module ISIS
     def no_adj_sid = circuits_without(:adj_sid)
 
     # The circuits of the interfaces whose configuration sets +key+ false.
+    # The point-to-point interfaces that carry an End.X SID, in configured
+    # order, each [name, pin]: Srv6::Local reserves their functions.
+    def end_x_links
+      @config[:interfaces].filter_map do |c|
+        next if c[:network] == "broadcast" || c[:end_x] == false
+
+        [c[:name], c[:end_x].is_a?(Integer) ? c[:end_x] : nil]
+      end
+    end
+
     def circuits_without(key)
       @config[:interfaces].select { _1[key] == false }.flat_map do |c|
         c[:network] == "broadcast" && both? ? @levels.map { |l| "#{c[:name]}-l#{l}" } : [c[:name]]

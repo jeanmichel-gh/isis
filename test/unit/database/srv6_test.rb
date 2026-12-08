@@ -60,6 +60,110 @@ class TestSrv6Local < Minitest::Test
     assert_equal "locator0", s.locators.first.name
   end
 
+  # docs/design/endx-numbering.md: a point to point link's function is
+  # reserved in configured order, whatever order its adjacency comes Up.
+  N2 = "\x00\x00\x00\x00\x00\x02".b
+  N3 = "\x00\x00\x00\x00\x00\x03".b
+  N4 = "\x00\x00\x00\x00\x00\x04".b
+
+  def reserved(links, srv6 = config, log: nil)
+    ISIS::Srv6::Local.from_config(srv6, ipv6: true, router_id: "10.255.0.1", prefixes: [], links: links, log: log)
+  end
+
+  def end_x(s, circuit, key) = s.end_x_sids(circuit, key).first[:end_x_sid]
+
+  def test_reserved_in_configured_order
+    s = reserved([["eth1", nil], ["eth2", nil]])
+    assert_equal({ "eth1" => 2, "eth2" => 3 }, s.link_functions)
+    assert_equal "fc00:0:1:3::", end_x(s, "eth2", N3)[:sid], "eth2 Up first still takes 3"
+    assert_equal "fc00:0:1:2::", end_x(s, "eth1", N2)[:sid]
+    assert_nil end_x(s, "eth1", N2)[:flags], "P clear on an automatic one"
+    assert_equal [["fc00:0:1:2::", ["eth1", N2]], ["fc00:0:1:3::", ["eth2", N3]]],
+                 s.sids.select { _1[:kind] == :end_x }.map { _1.values_at(:sid, :adjacency) }
+  end
+
+  # Every up order of three links, and a restart (a new Local), give the
+  # same SIDs.
+  def test_every_up_order_the_same
+    links = [["a", nil], ["b", 7], ["c", nil]]
+    keys = { "a" => N2, "b" => N3, "c" => N4 }
+    want = { "a" => "fc00:0:1:2::", "b" => "fc00:0:1:7::", "c" => "fc00:0:1:3::" }
+    keys.keys.permutation.each do |order|
+      s = reserved(links)
+      assert_equal want, order.to_h { [_1, end_x(s, _1, keys[_1])[:sid]] }, order.inspect
+    end
+  end
+
+  # A pin is taken first, carries P (RFC 9352 section 8.1), and the others
+  # fill from 2 around it.
+  def test_a_pin
+    s = reserved([["eth1", nil], ["eth2", 2], ["eth3", nil]])
+    assert_equal({ "eth1" => 3, "eth2" => 2, "eth3" => 4 }, s.link_functions)
+    assert_equal({ sid: "fc00:0:1:2::", flags: %w[P] }, end_x(s, "eth2", N3).slice(:sid, :flags))
+    sub = ISIS::SubTlv::Srv6EndXSid.new(s.end_x_sids("eth2", N3).first[:end_x_sid])
+    assert_equal %w[P], sub.flag_letters
+  end
+
+  def test_pins_refused
+    e = assert_raises(ArgumentError) { reserved([["eth1", 5], ["eth2", 5]]) }
+    assert_match(/interfaces eth1 and eth2 both pin End.X function 5/, e.message)
+    assert_match(/end_x is 2 or more, not 1/, assert_raises(ArgumentError) { reserved([["eth1", 1]]) }.message)
+  end
+
+  # Every reserved function must fit every locator, since any may come to
+  # give End.X SIDs; policy.srv6's advertise checks a new one the same way.
+  def test_a_locator_too_narrow
+    narrow = { name: "narrow", prefix: "fc00:0:2::/48", structure: STRUCTURE.merge(function: 2, argument: 0) }
+    srv6 = config(locators: [{ name: "main", prefix: "fc00:0:1::/48", structure: STRUCTURE }, narrow])
+    e = assert_raises(ArgumentError) { reserved([["eth1", nil], ["eth2", nil], ["eth3", nil]], srv6) }
+    assert_match(/locator narrow has 2 function bits, too few for interface eth3's End.X function 4/, e.message)
+    reserved([["eth1", nil], ["eth2", nil]], srv6)
+
+    s = reserved([["eth1", 4]])
+    e = assert_raises(ArgumentError) { s.advertise(narrow) }
+    assert_match(/locator narrow has 2 function bits, too few for interface eth1's End.X function 4/, e.message)
+    assert_equal %w[main], s.locators.map(&:name), "nothing changed"
+  end
+
+  # A LAN neighbour Up before any link cannot take a reserved function.
+  def test_lan_takes_no_reserved_function
+    s = reserved([["eth1", nil], ["eth2", nil]])
+    lan = s.lan_end_x_sids("lan", [N4])
+    assert_equal ["fc00:0:1:4::"], lan.map { _1[:lan_end_x_sid][:sid] }
+    assert_nil lan.first[:lan_end_x_sid][:flags]
+    assert_equal "fc00:0:1:2::", end_x(s, "eth1", N2)[:sid]
+  end
+
+  # With the LAN pool used up, the neighbour gets no SID, warned once, and
+  # is listed until it goes.
+  def test_lan_pool_used_up
+    clock = ISIS::Runtime::ManualClock.new
+    log = ISIS::Runtime::Log.new(clock: clock)
+    srv6 = config(locators: [{ name: "main", prefix: "fc00:0:1::/48", structure: STRUCTURE.merge(function: 2, argument: 0) }])
+    s = reserved([["eth1", nil]], srv6, log: log)
+    # Two function bits after the /48: eth1 has 2, the LAN 3 (0b11, so
+    # fc00:0:1:c000::), and 0 and 1 are End and End.DT6.
+    2.times do
+      lan = s.lan_end_x_sids("lan", [N3, N4])
+      assert_equal [["0000.0000.0003", "fc00:0:1:c000::"]], lan.map { _1[:lan_end_x_sid].values_at(:neighbor, :sid) }
+    end
+    assert_equal [{ interface: "lan", neighbor: "0000.0000.0004", locator: "main" }], s.no_function
+    warned = log.events.select { _1.kind == :srv6 && _1.data[:change] == :no_function }
+    assert_equal 1, warned.size, "warned once"
+    assert_match(/no End.X function left in locator main \(2 bits\) for lan's neighbour 0000.0000.0004/, warned.first.message)
+    s.lan_end_x_sids("lan", [N3])
+    assert_empty s.no_function, "gone with the neighbour"
+  end
+
+  # A new neighbour on a link keeps the link's function; #sids names it.
+  def test_a_new_neighbour_keeps_the_function
+    s = reserved([["eth1", nil]])
+    assert_equal "fc00:0:1:2::", end_x(s, "eth1", N2)[:sid]
+    assert_equal "fc00:0:1:2::", end_x(s, "eth1", N4)[:sid]
+    assert_equal [["fc00:0:1:2::", ["eth1", N4]]],
+                 s.sids.select { _1[:kind] == :end_x }.map { _1.values_at(:sid, :adjacency) }
+  end
+
   def test_lan_end_x_and_no_end_x
     s = local(no_end_x: ["eth9"])
     lan = s.lan_end_x_sids("eth1", ["\x00\x00\x00\x00\x00\x02".b, "\x00\x00\x00\x00\x00\x03".b])
