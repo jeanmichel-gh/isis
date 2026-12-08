@@ -173,6 +173,14 @@ jobs:
       - name: Interop tests against FRR
         working-directory: isis
         run: sudo -E env "PATH=$PATH" ISIS_FRR=1 bundle exec rake interop
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # The fault matrix, `rake fault_matrix`: TI-LFA's topologies on real
   # routers (test/interop/frr_ti_lfa_test.rb, a namespace per system, up
@@ -297,6 +305,14 @@ jobs:
           name: srv6-lab-diagnostics-${{ matrix.part }}
           path: diag
           if-no-files-found: ignore
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
 
   # FRR's half of TI-LFA's topology files: on the Monday run and by hand.
@@ -381,6 +397,14 @@ jobs:
           name: srv6-lab-diagnostics-${{ matrix.part }}
           path: diag
           if-no-files-found: ignore
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # docs/fault-matrix.md from every part's cells, kept as an artifact: the
   # one in the repository comes from here. It runs when a part failed
@@ -500,6 +524,14 @@ jobs:
       - name: The isis4r-frr lab
         working-directory: isis
         run: sudo test/lab/isis4r-frr.sh clab
+      # What FRR this job ran (routescope protocol-conventions.md,
+      # amendment 1's rule 5): each FRR image on the machine with its
+      # digest, and native FRR's version. Images stay named by tag.
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
 
   # The one check to require before merging. It passes only if every
   # matrix job, the FRR, TI-LFA and SR Linux interop jobs and the lab job passed, so adding or removing a Ruby version never means
