@@ -32,8 +32,10 @@ TI_LFA_INTEROP = "test/interop/frr_ti_lfa_test.rb"
 # then docs/fault-matrix.md written from it. As root, as interop:
 #
 #   sudo env "PATH=$PATH" ISIS_FRR=1 rake fault_matrix
-# They are left out of `rake interop`: CI's interop (TI-LFA) job runs
-# them, as `rake fault_matrix`, and keeps the document it writes.
+# They are left out of `rake interop`: CI's interop (TI-LFA) jobs run
+# them, a file each (fault_matrix_measure), and its fault-matrix job
+# writes and keeps the document (fault_matrix_render). The list here and
+# the CI matrix's are held equal by test/docs/ci_fault_matrix_test.rb.
 FAULT_MATRIX = %w[test/interop/frr_sr_fault_test.rb test/interop/frr_ti_lfa_test.rb
                   test/interop/kernel_ti_lfa_test.rb test/interop/frr_flex_fault_test.rb
                   test/interop/frr_flex_algo_topology_test.rb test/interop/frr_srv6_fault_test.rb
@@ -52,24 +54,69 @@ end
 desc "Measure the fault catalog against isisd and FRR, and write docs/fault-matrix.md"
 task :fault_matrix do
   require "tmpdir"
-  require "etc"
   Dir.mktmpdir("isis-matrix") do |dir|
-    ENV["ISIS_MATRIX_OUT"] = dir
-    # One file at a time: ti_lfa_too_deep's 33 routers beside the other
-    # files starved the CPUs and its repair never settled (2026-11-23).
-    ENV["ISIS_INTEROP_JOBS"] ||= "1"
-    failed = run_interop(FileList[*FAULT_MATRIX], abort_on_failure: false)
-    $LOAD_PATH.unshift(*%w[lib test].map { File.expand_path(_1, __dir__) },
-                       File.expand_path("../datalink-socket/lib", __dir__), File.expand_path("../bfd4r", __dir__))
-    require "isis4r"
-    require "support/fault_matrix"
-    frr = `/usr/lib/frr/isisd --version 2>/dev/null`[/version (\S+)/, 1] || "not found"
-    doc = FaultMatrix.render(FaultMatrix.load(dir), versions: "isis4r #{ISIS::VERSION}, Ruby #{RUBY_VERSION}, FRR #{frr}",
-                                                    date: Time.now.utc.strftime("%F"), kernel: Etc.uname[:release])
-    File.write(File.expand_path("docs/fault-matrix.md", __dir__), doc)
-    puts "wrote docs/fault-matrix.md"
+    failed = measure_fault_matrix(FAULT_MATRIX, dir)
+    render_fault_matrix(dir)
     abort "interop failed: #{failed.join(', ')}" unless failed.empty?
   end
+end
+
+# CI runs the fault matrix in parts, a runner per file, then puts the
+# document together (2026-12-08): one file after another took 25 min.
+#
+#   ISIS_MATRIX_FILES="test/interop/frr_sr_fault_test.rb" ISIS_MATRIX_OUT=out/sr rake fault_matrix_measure
+#   ISIS_MATRIX_OUT=out rake fault_matrix_render
+desc "Measure part of the fault matrix (ISIS_MATRIX_FILES) into ISIS_MATRIX_OUT"
+task :fault_matrix_measure do
+  dir = ENV.fetch("ISIS_MATRIX_OUT") { abort "ISIS_MATRIX_OUT names the directory to write to" }
+  files = ENV.fetch("ISIS_MATRIX_FILES", FAULT_MATRIX.join(" ")).split
+  unknown = files - FAULT_MATRIX
+  abort "not in the fault matrix: #{unknown.join(', ')}" unless unknown.empty?
+  failed = measure_fault_matrix(files, dir)
+  abort "interop failed: #{failed.join(', ')}" unless failed.empty?
+end
+
+desc "Write docs/fault-matrix.md from the parts measured under ISIS_MATRIX_OUT"
+task :fault_matrix_render do
+  render_fault_matrix(ENV.fetch("ISIS_MATRIX_OUT") { abort "ISIS_MATRIX_OUT names the parts' directory" })
+end
+
+# Runs +files+ with ISIS_MATRIX_OUT=+dir+, so each records its cells
+# there, and writes there the FRR and kernel they ran on. The failed files.
+def measure_fault_matrix(files, dir)
+  require "etc"
+  require "fileutils"
+  require "json"
+  FileUtils.mkdir_p(dir)
+  ENV["ISIS_MATRIX_OUT"] = dir
+  # One file at a time: ti_lfa_too_deep's 33 routers beside the other
+  # files starved the CPUs and its repair never settled (2026-11-23).
+  ENV["ISIS_INTEROP_JOBS"] ||= "1"
+  failed = run_interop(FileList[*files], abort_on_failure: false)
+  frr = `/usr/lib/frr/isisd --version 2>/dev/null`[/version (\S+)/, 1] || "not found"
+  File.write(File.join(dir, "versions.json"), JSON.generate(frr: frr, kernel: Etc.uname[:release]))
+  failed
+end
+
+# docs/fault-matrix.md from every cells.jsonl and versions.json under +dir+.
+def render_fault_matrix(dir)
+  require "json"
+  require "tmpdir"
+  $LOAD_PATH.unshift(*%w[lib test].map { File.expand_path(_1, __dir__) },
+                     File.expand_path("../datalink-socket/lib", __dir__), File.expand_path("../bfd4r", __dir__))
+  require "isis4r"
+  require "support/fault_matrix"
+  versions = Dir[File.join(dir, "**", "versions.json")].map { JSON.parse(File.read(_1), symbolize_names: true) }
+  abort "no versions.json under #{dir}: nothing was measured" if versions.empty?
+  cells = Dir.mktmpdir("isis-matrix-cells") do |all|
+    File.write(File.join(all, "cells.jsonl"), Dir[File.join(dir, "**", "cells.jsonl")].sort.map { File.read(_1) }.join)
+    FaultMatrix.load(all)
+  end
+  frr = versions.map { _1[:frr] }.uniq.join(" and ")
+  doc = FaultMatrix.render(cells, versions: "isis4r #{ISIS::VERSION}, Ruby #{RUBY_VERSION}, FRR #{frr}",
+                                  date: Time.now.utc.strftime("%F"), kernel: versions.map { _1[:kernel] }.uniq.join(" and "))
+  File.write(File.expand_path("docs/fault-matrix.md", __dir__), doc)
+  puts "wrote docs/fault-matrix.md"
 end
 
 def run_interop(list, abort_on_failure: true)

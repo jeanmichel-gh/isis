@@ -190,12 +190,30 @@ jobs:
   # against 1655, and the job 19.5 min (2026-11-27, #150). Flex-algo's
   # topologies over SRv6 (srv6_flex_algo_topology_test.rb), isisd alone,
   # took 233 s on ospflab (2026-12-01, SRv6 step 8).
+  #
+  # One file after another, the eight took 1505 s and the job 25.5 min
+  # (2026-12-08). So each file has a runner of its own, which also gives
+  # ti_lfa_too_deep a machine to itself, and the fault-matrix job below
+  # puts the document together from their cells. The list is the
+  # Rakefile's FAULT_MATRIX, held equal by test/docs/ci_fault_matrix_test.rb.
   interop-ti-lfa:
-    name: interop (TI-LFA)
+    name: interop (TI-LFA, ${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.reuse != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: sr, file: test/interop/frr_sr_fault_test.rb }
+          - { part: topology, file: test/interop/frr_ti_lfa_test.rb }
+          - { part: packet, file: test/interop/kernel_ti_lfa_test.rb }
+          - { part: flex, file: test/interop/frr_flex_fault_test.rb }
+          - { part: flex-topology, file: test/interop/frr_flex_algo_topology_test.rb }
+          - { part: srv6, file: test/interop/frr_srv6_fault_test.rb }
+          - { part: srv6-topology, file: test/interop/frr_srv6_ti_lfa_test.rb }
+          - { part: srv6-flex-topology, file: test/interop/srv6_flex_algo_topology_test.rb }
     steps:
       - uses: actions/checkout@v6
         with:
@@ -243,22 +261,68 @@ jobs:
       # ISIS_DIAG_DIR: the SRv6 topologies' lab writes how the runner and
       # each isisd fare while it settles, and on a failure what each waits
       # on and every log (test/support/srv6_topology_lab.rb, #169).
-      - name: The fault matrix
+      - name: The fault matrix, ${{ matrix.part }}
         working-directory: isis
-        run: sudo -E env "PATH=$PATH" ISIS_FRR=1 ISIS_DIAG_DIR="$GITHUB_WORKSPACE/diag" bundle exec rake fault_matrix
-      - name: Keep docs/fault-matrix.md
+        run: >-
+          sudo -E env "PATH=$PATH" ISIS_FRR=1 ISIS_DIAG_DIR="$GITHUB_WORKSPACE/diag"
+          ISIS_MATRIX_FILES="${{ matrix.file }}" ISIS_MATRIX_OUT="$GITHUB_WORKSPACE/cells"
+          bundle exec rake fault_matrix_measure
+      - name: Keep the cells
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fault-matrix
-          path: isis/docs/fault-matrix.md
+          name: fault-matrix-cells-${{ matrix.part }}
+          path: cells
+          if-no-files-found: ignore
       - name: Keep the SRv6 lab's diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: srv6-lab-diagnostics
+          name: srv6-lab-diagnostics-${{ matrix.part }}
           path: diag
           if-no-files-found: ignore
+
+  # docs/fault-matrix.md from every part's cells, kept as an artifact: the
+  # one in the repository comes from here. It runs when a part failed
+  # too, so the document shows what the others found.
+  fault-matrix:
+    name: fault matrix
+    needs: [changes, interop-ti-lfa]
+    if: always() && needs.changes.outputs.reuse != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: isis
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: jeanmichel-gh/datalink-socket
+          path: datalink-socket
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: jeanmichel-gh/bfd4r
+          path: bfd4r
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          working-directory: isis
+          bundler-cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fault-matrix-cells-*
+          path: cells
+      - name: Write docs/fault-matrix.md
+        working-directory: isis
+        run: ISIS_MATRIX_OUT="$GITHUB_WORKSPACE/cells" bundle exec rake fault_matrix_render
+      - name: Keep docs/fault-matrix.md
+        uses: actions/upload-artifact@v4
+        with:
+          name: fault-matrix
+          path: isis/docs/fault-matrix.md
 
   # The gates against a second independent implementation, Nokia SR
   # Linux, so a reading isis4r and FRR share cannot pass unseen.
@@ -345,7 +409,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [changes, test, interop-frr, interop-ti-lfa, interop-srl, lab-containerlab]
+    needs: [changes, test, interop-frr, interop-ti-lfa, fault-matrix, interop-srl, lab-containerlab]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -361,11 +425,13 @@ jobs:
           echo "test: ${{ needs.test.result }}"
           echo "interop-frr: ${{ needs.interop-frr.result }}"
           echo "interop-ti-lfa: ${{ needs.interop-ti-lfa.result }}"
+          echo "fault-matrix: ${{ needs.fault-matrix.result }}"
           echo "interop-srl: ${{ needs.interop-srl.result }}"
           echo "lab-containerlab: ${{ needs.lab-containerlab.result }}"
           test "${{ needs.test.result }}" = "success"
           test "${{ needs.interop-frr.result }}" = "success"
           test "${{ needs.interop-ti-lfa.result }}" = "success"
+          test "${{ needs.fault-matrix.result }}" = "success"
           test "${{ needs.interop-srl.result }}" = "success"
           test "${{ needs.lab-containerlab.result }}" = "success"
       - name: Record the pass

@@ -534,3 +534,11 @@ interop tests measured: `frr_sr_fault_test.rb`, `frr_ti_lfa_test.rb`,
 `frr_srv6_ti_lfa_test.rb` and `srv6_flex_algo_topology_test.rb`, the
 last isisd alone. `test/docs/fault_matrix_test.rb` fails when the
 catalog gains an entry the matrix does not show.
+
+CI runs the eight files in parallel, a runner each: `rake
+fault_matrix_measure` with `ISIS_MATRIX_FILES` naming the file and
+`ISIS_MATRIX_OUT` a directory for its cells, then `rake
+fault_matrix_render` writes the document from every part's cells.
+`rake fault_matrix` does both on one machine, one file at a time.
+`test/docs/ci_fault_matrix_test.rb` fails when the Rakefile's list and
+CI's differ.
