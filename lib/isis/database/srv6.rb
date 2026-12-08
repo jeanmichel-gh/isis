@@ -103,10 +103,17 @@ module ISIS
     #
     # Functions, per locator (docs/design/srv6.md, "Origination"): 0 for
     # End, 1 for End.DT6, then 2 upwards for End.X. FRR 10.7.1 gives End.X
-    # function 1, so the two are told apart in a capture. An adjacency's
-    # function stays its own for as long as this process runs, as
-    # SegmentRouting's Adj-SID labels do, which keeps it while the
-    # adjacency is up, as the design asks, and after.
+    # function 1, so the two are told apart in a capture.
+    #
+    # End.X functions (docs/design/endx-numbering.md): each point to point
+    # link in +links+ has its function reserved when this is built, before
+    # any adjacency, the same at every locator: a pinned one (end_x: N)
+    # first, then the others in configured order from +first_end_x+. The
+    # function belongs to the link, so a flap, a restart or a new
+    # neighbour keeps it. A LAN neighbour, or a link not in +links+, takes
+    # the lowest function not reserved nor given out, the first time an
+    # LSP is built with it Up, and keeps it for as long as this process
+    # runs.
     class Local
       # The keys of the configuration's srv6 block, of a locator, and of a
       # locator's structure.
@@ -128,8 +135,11 @@ module ISIS
       # whose adjacencies get no End.X SID. +first_end_x+ is the first
       # function an End.X SID takes; the simulator's end_x_change moves it.
       # +algorithms+ are flex_algo's, those a locator may name besides 0.
+      # +links+ are the point to point circuits that carry an End.X SID, in
+      # configured order, each [name, pin], pin an Integer or nil. +log+
+      # hears of a LAN neighbour left with no function.
       def initialize(locators:, router_id:, interface: INTERFACE, decap: true, receive_policy: :rfc, no_end_x: [],
-                     first_end_x: FIRST_END_X, algorithms: [])
+                     first_end_x: FIRST_END_X, algorithms: [], links: [], log: nil)
         raise ArgumentError, "srv6 needs a locator" if locators.empty?
 
         @algorithms = algorithms
@@ -141,7 +151,64 @@ module ISIS
         @no_end_x = no_end_x.map(&:to_s)
         @first_end_x = first_end_x
         @functions = Hash.new { |h, k| h[k] = {} }
+        @log = log
+        @pinned = links.filter_map { |name, pin| name.to_s if pin }
+        @links = self.class.reserve(links, first_end_x)
+        self.class.fits(@locators, @links)
+        # A link's neighbour now, and the locators its End.X SIDs came
+        # from, for #sids.
+        @neighbors = {}
+        @link_locators = Hash.new { |h, k| h[k] = [] }
+        # [circuit, neighbour System ID as text, locator name] left with no
+        # function, each warned of once.
+        @no_function = {}
       end
+
+      # The point to point links' functions, name => function: each pin
+      # first, then the others in order, the lowest from +first+ not
+      # taken. Refuses a pin under FIRST_END_X, or two links with one pin.
+      def self.reserve(links, first)
+        taken = {}
+        links.each do |name, pin|
+          next unless pin
+          raise ArgumentError, "interface #{name}: end_x is #{FIRST_END_X} or more, not #{pin}" if pin < FIRST_END_X
+          if (other = taken.key(pin))
+            raise ArgumentError, "interfaces #{other} and #{name} both pin End.X function #{pin}"
+          end
+
+          taken[name.to_s] = pin
+        end
+        links.each do |name, pin|
+          next if pin
+
+          f = first
+          f += 1 while taken.value?(f)
+          taken[name.to_s] = f
+        end
+        links.to_h { |name, _| [name.to_s, taken.fetch(name.to_s)] }
+      end
+
+      # Refuses a locator whose function bits cannot hold every reserved
+      # function: any locator may come to give End.X SIDs, as policy.srv6
+      # withdraws the first of its algorithm.
+      def self.fits(locators, links)
+        return if links.empty?
+
+        name, f = links.max_by { |_, v| v }
+        locators.each do |l|
+          next if f < 1 << l.function
+
+          raise ArgumentError, "srv6: locator #{l.name} has #{l.function} function bits, too few for interface " \
+                               "#{name}'s End.X function #{f}"
+        end
+      end
+
+      # The functions reserved for point to point links, name => function.
+      def link_functions = @links.dup
+
+      # The LAN neighbours left with no End.X function, as { interface:,
+      # neighbor:, locator: }.
+      def no_function = @no_function.keys.map { |c, n, l| { interface: c, neighbor: n, locator: l } }
 
       # The configuration's srv6 block, or nil when there is none:
       #
@@ -167,7 +234,10 @@ module ISIS
       # +router_id+ is TLV 242's, as SegmentRouting reads it: the
       # configuration's, else the first IPv4 /32 among +prefixes+. TLV 242's
       # Router ID stays IPv4 (docs/design/srv6.md, "Wire format").
-      def self.from_config(srv6, ipv6:, router_id:, prefixes:, ipv6_prefixes: [], no_end_x: [], algorithms: [])
+      #
+      # +links+ and +log+ go to #initialize.
+      def self.from_config(srv6, ipv6:, router_id:, prefixes:, ipv6_prefixes: [], no_end_x: [], algorithms: [],
+                           links: [], log: nil)
         return nil if srv6.nil?
 
         srv6 = {} if srv6 == true
@@ -187,7 +257,8 @@ module ISIS
         raise ArgumentError, "srv6: decap is true or false, not #{decap.inspect}" unless [true, false].include?(decap)
 
         new(locators: list, router_id: router_id, interface: srv6.fetch(:interface, INTERFACE), decap: decap,
-            receive_policy: srv6[:receive_policy] || :rfc, no_end_x: no_end_x, algorithms: algorithms)
+            receive_policy: srv6[:receive_policy] || :rfc, no_end_x: no_end_x, algorithms: algorithms, links: links,
+            log: log)
       end
 
       # Refuses a list of locators two of which overlap or share a name, or
@@ -213,6 +284,7 @@ module ISIS
       def advertise(hash, ipv6_prefixes: [])
         l = self.class.locator(hash, @locators.size, algorithms: @algorithms)
         self.class.check(@locators + [l], ipv6_prefixes)
+        self.class.fits([l], @links)
         @locators += [l]
         l
       end
@@ -365,27 +437,44 @@ module ISIS
       # (section 8: "the algorithm is specified in the individual SID";
       # RFC 9350 section 14.2: "one END.X SID for every link that has not
       # been pruned from such Flex-Algorithm computation").
+      #
+      # A link in +links+ takes its reserved function, and P set when it is
+      # pinned (RFC 9352 section 8.1: "the SID value remains consistent
+      # across router restart and/or interface flap").
       def end_x_sids(circuit, key, algorithms: [])
-        return [] if @no_end_x.include?(circuit.to_s)
+        name = circuit.to_s
+        return [] if @no_end_x.include?(name)
 
+        @neighbors[name] = key if @links.key?(name)
         ([0] + algorithms).filter_map do |a|
           l = adjacency_locator(a) or next
-          { end_x_sid: { behavior: l.behavior(:end_x), algorithm: l.algorithm, sid: l.sid(function(l, [circuit.to_s, key])),
-                         subtlvs: [l.structure(:end_x)] } }
+          if @links.key?(name)
+            @link_locators[name] |= [l.name]
+            f = @links[name]
+          else
+            f = function(l, [name, key]) or next
+          end
+          sid = { behavior: l.behavior(:end_x), algorithm: l.algorithm, sid: l.sid(f), subtlvs: [l.structure(:end_x)] }
+          sid[:flags] = %w[P] if @pinned.include?(name)
+          { end_x_sid: sid }
         end
       end
 
       # The LAN End.X SID sub-TLVs for a LAN circuit's neighbours, System
       # IDs as octets: one per neighbour and algorithm, as #end_x_sids, in
       # the TLV 22 entry to the DIS (section 8.2).
+      # A neighbour with no function left gets none (#function).
       def lan_end_x_sids(circuit, neighbors, algorithms: [])
         return [] if @no_end_x.include?(circuit.to_s)
 
+        ids = neighbors.map { SystemId.from_bytes(_1).to_s }
+        @no_function.delete_if { |(c, n, _), _| c == circuit.to_s && !ids.include?(n) }
         ([0] + algorithms).flat_map do |a|
           l = adjacency_locator(a) or next []
-          neighbors.map do |n|
+          neighbors.filter_map do |n|
+            f = function(l, [circuit.to_s, n.b]) or next
             { lan_end_x_sid: { neighbor: SystemId.from_bytes(n).to_s, behavior: l.behavior(:end_x), algorithm: l.algorithm,
-                               sid: l.sid(function(l, [circuit.to_s, n.b])), subtlvs: [l.structure(:end_x)] } }
+                               sid: l.sid(f), subtlvs: [l.structure(:end_x)] } }
           end
         end
       end
@@ -406,7 +495,12 @@ module ISIS
           list
         end
         node + @locators.flat_map do |l|
-          @functions[l.name].map { |key, f| sid.(l, :end_x, f, adjacency: key) }
+          links = @links.filter_map do |name, f|
+            next unless @neighbors.key?(name) && @link_locators[name].include?(l.name)
+
+            [[name, @neighbors[name]], f]
+          end
+          (links + @functions[l.name].to_a).sort_by(&:last).map { |key, f| sid.(l, :end_x, f, adjacency: key) }
         end
       end
 
@@ -438,17 +532,29 @@ module ISIS
         { end_sid: { behavior: locator.behavior(kind), sid: locator.sid(function), subtlvs: [locator.structure(kind)] } }
       end
 
-      # The lowest function from FIRST_END_X not given out in +locator+, the
-      # same one for a key every time.
+      # The lowest function from +first_end_x+ neither reserved for a link
+      # nor given out in +locator+, the same one for a key every time. Nil
+      # when none is left: the neighbour gets no SID at +locator+, logged
+      # once, and is tried again at the next build.
       def function(locator, key)
         given = @functions[locator.name]
-        given[key] ||= begin
-          used = given.values
-          f = (@first_end_x...(1 << locator.function)).find { !used.include?(_1) }
-          raise Error, "locator #{locator.name}: its #{locator.function} function bits are used up" unless f
+        return given[key] if given.key?(key)
 
-          f
+        used = given.values + @links.values
+        f = (@first_end_x...(1 << locator.function)).find { !used.include?(_1) }
+        circuit, neighbor = key
+        missing = [circuit, neighbor.bytesize == 6 ? SystemId.from_bytes(neighbor).to_s : neighbor.to_s, locator.name]
+        if f
+          @no_function.delete(missing)
+          return given[key] = f
         end
+        unless @no_function.key?(missing)
+          @no_function[missing] = true
+          @log&.warn("SRv6: no End.X function left in locator #{locator.name} (#{locator.function} bits) for " \
+                     "#{missing[0]}'s neighbour #{missing[1]}; its End.X SID is left out",
+                     kind: :srv6, change: :no_function, interface: missing[0], neighbor: missing[1], locator: locator.name)
+        end
+        nil
       end
     end
   end
