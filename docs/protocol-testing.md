@@ -540,5 +540,14 @@ fault_matrix_measure` with `ISIS_MATRIX_FILES` naming the file and
 `ISIS_MATRIX_OUT` a directory for its cells, then `rake
 fault_matrix_render` writes the document from every part's cells.
 `rake fault_matrix` does both on one machine, one file at a time.
+`ISIS_INTEROP_ARGS` passes minitest's own filters to every file.
+
+The three topology files' FRR half, `test_frr_*`, FRR's isisd as the
+PLR, runs only in the weekly job, `interop (TI-LFA weekly, PART)`, on
+Mondays at 05:00 UTC and by hand (`-n /^test_frr_/`); every pull request
+runs the rest (`-e /^test_frr_/`). A pull request's document shows those
+FRR cells "not run"; the Monday run's has them all. The SR, flex-algo
+and SRv6 data files send each entry to isisd and FRR in one test, so
+their FRR column runs on every pull request.
 `test/docs/ci_fault_matrix_test.rb` fails when the Rakefile's list and
-CI's differ.
+CI's differ, or when a test runs in no part or in two.

@@ -119,9 +119,13 @@ def render_fault_matrix(dir)
   puts "wrote docs/fault-matrix.md"
 end
 
+# ISIS_INTEROP_ARGS, minitest's own (-n PATTERN, -e PATTERN), go to every
+# file: CI runs FRR's half of a topology file apart from isisd's.
 def run_interop(list, abort_on_failure: true)
   require "rbconfig"
+  require "shellwords"
   require "tempfile"
+  extra = Shellwords.split(ENV.fetch("ISIS_INTEROP_ARGS", ""))
   libs = ["lib", "test", File.expand_path("../datalink-socket/lib", __dir__), File.expand_path("../bfd4r", __dir__)].flat_map { |l| ["-I", l] }
   files = list.sort_by { |f| -File.size(f) }
   jobs = Integer(ENV.fetch("ISIS_INTEROP_JOBS", files.size.to_s)).clamp(1, files.size)
@@ -132,7 +136,7 @@ def run_interop(list, abort_on_failure: true)
   until queue.empty? && running.empty?
     while running.size < jobs && (file = queue.shift)
       out = Tempfile.new("interop")
-      pid = Process.spawn(RbConfig.ruby, "-W0", *libs, file, %i[out err] => out.path)
+      pid = Process.spawn(RbConfig.ruby, "-W0", *libs, file, *extra, %i[out err] => out.path)
       running[pid] = [file, out, Process.clock_gettime(Process::CLOCK_MONOTONIC)]
     end
     pid, status = Process.wait2
