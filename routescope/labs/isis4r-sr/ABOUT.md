@@ -73,6 +73,34 @@ How fast: a change reaches r2's kernel in 30 to 300 ms. A change to an LSP that 
 
 On the VM on 2026-11-16, with routescope at e20935b, it passed twice: 18 of 18 steps, in 15 s and 14 s. The route went 2.7 s after the link, and came back 1.4 s and 0.8 s after it.
 
+## Walkthrough
+
+A teaching walkthrough, in two parts. The first needs only to look at the running lab. The second runs the `walkthrough` scenario, which changes the lab. routescope's `docs/sr-walkthrough.md` tells the same story in prose, with the packets.
+
+### Looking at the running lab
+
+1. **The Map.** A line, f1, r1, r2, f2, and s1 off r2 with its simulated area: a 3x3 grid of systems that s1 sends LSPs for.
+2. **The Nodes pane.** Each card gives its router's SRGB after `SR`: 16000-23999 on f1 and f2, 17000-24999 on r1, 18000-25999 on r2, 19000-26999 on s1. The blocks differ on purpose: a label taken from the wrong block would show.
+3. **Inspect r1, SR nodes.** 14 routers: the five real ones and the nine of the grid, r3c3 with its own block, 21000-28999. IS-IS carries each router's SRGB and Node-SID in its LSP, so every router learns all of them. The Node-SID column reads `4 (17004)` for f2: index 4, and r1's label for it, r1's SRGB start plus 4. Inspect f1: FRR lists the same 14, with its own labels, `4 (16004)`.
+4. **r1's MPLS labels.** 17004, for 10.255.0.4/32, is a Swap to 18004 toward 10.0.23.2, r2. The label comes in from r1's block and goes out in r2's, the next hop's (RFC 8660 section 2.10.1). 17001 and 17003 are Pop (PHP): the next hop owns the SID, so r1 pops the label before it. There is no 17002: nobody sends r1 its own label. 15000 and 15001 are Adj-SIDs, one per neighbor, from the SRLB. The Kernel column reads Installed: each entry is in r1's kernel label table.
+5. **Inspect r2, MPLS labels.** 18004 is Pop (PHP) toward f2, and 18101, the grid's r1c1, is a Swap to 19101 toward s1, in s1's block.
+6. **Inspect f1, MPLS labels.** FRR builds its table by the same rules: 16004 is a Swap to 17004 toward r1, and 16002, r1's own, is Pop (PHP).
+7. **f1's IS-IS routes.** The SID column gives each prefix's index, and the next hop carries the label pushed onto an IP packet: 10.255.0.4/32 via 10.0.12.1 [17004]. r1's route to it shows [18004].
+8. **The Map's Path, f1 from 10.255.0.1 to 10.255.0.4.** f1, r1, r2, f2, and back the same way. On the wire, the request carries 17004 from f1 to r1, 18004 from r1 to r2, and no label from r2 to f2.
+9. **Inspect s1, MPLS labels.** The Kernel column reads Missing: s1 is a simulator, it computes labels but installs none. The grid behind it forwards nothing.
+
+### Running the walkthrough scenario
+
+An operator opens the Scenarios pane, runs `walkthrough`, and presses Resume at each pause. Each pause says which pane and node to look at, and lists commands for the node's Shell or vtysh. In five parts:
+
+1. Every router learns every block: 14 LSPs on r1, and the SR nodes above.
+2. From shortest paths to labels: f1 swaps 16004 to 17004, r1 17004 to 18004, r2 pops it; r1 pops 17001 and 17003, and has no 17002.
+3. One index, a label per hop: index 101 is 16101 on f1, 17101 on r1, 18101 on r2, and 19101 toward s1.
+4. A ping on labels: f1 pushes 17004 and r1 18004, and f1 pings f2. The pause lists the tcpdump to run on r1 to see the labels.
+5. r1:eth2 down: r1 keeps only its Adj-SID toward f1 and 17001, f1 drops 16004, and the ping fails. Then the link comes back, and so do the labels and the ping.
+
+It passed twice through routescope on the VM, 2026-12-09, isis4r at isis eecc808 and FRR 10.7.1, every pause resumed after 3 s: 38 s and 39 s, of which 22 s and 21 s paused. r1 lost its route to f2 116 and 108 ms after the link went down, and had it back 766 and 725 ms after it came up. `sr-break` passed on the same lab.
+
 ## Running it
 
 The host needs the `mpls_router` and `mpls_iptunnel` modules; the lab VMs load them at boot. Each isis4r node sets `net.mpls.platform_labels` through /proc, since the isis4r image has no `sysctl`, and isisd turns on MPLS input on its own interfaces. The FRR nodes set both in `exec`.

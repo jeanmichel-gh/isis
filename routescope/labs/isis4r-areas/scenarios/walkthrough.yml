@@ -1,0 +1,147 @@
+# A scenario for routescope's Scenarios panel (routescope docs/scenarios.md).
+name: Walkthrough, levels and areas
+description: >
+  A teaching walkthrough of the lab, paused at each point worth looking
+  at. Two levels and three areas, a border carrying its area into Level 2,
+  the attached bit and the default route it gives, a backbone link down,
+  then a border cut off from Level 2. Each pause says which pane and node
+  to open; its commands are for the node's Shell. Press Resume to go on.
+timeout: 600
+
+steps:
+  - expect: { isis_adjacencies: { node: b1, level: 2, up: 2 } }
+    within: 90
+  - expect: { isis_adjacencies: { node: b2, level: 2, up: 2 } }
+    within: 30
+  - expect: { isis_adjacencies: { node: b3, level: 2, up: 2 } }
+    within: 30
+  - expect: { isis_adjacencies: { node: b1, level: 1, up: 2 } }
+    within: 30
+  - expect: { isis_adjacencies: { node: r1, level: 2, up: 0 } }
+
+  - mark: 1. Two levels, three areas
+  - expect: { isis_lsdb: { node: b1, level: 1, count: 12 } }
+    within: 30
+  - expect: { isis_lsdb: { node: b1, level: 2, count: 3 } }
+    within: 30
+  - expect: { isis_lsdb: { node: r1, level: 2, count: 0 } }
+  - pause: >-
+      The Nodes pane: b1 has four neighbors, b2 and b3 at L2, s1 and r1 at
+      L1. b1 and b2 are in areas 49.0001 and 49.0002. Level 1 needs an area
+      in common (RFC 1142 7.1.3), so between borders only Level 2 comes up.
+      Inspect b1, IS-IS LSPs: 12 LSPs at Level 1 (b1, r1, s1 and the nine
+      of s1's grid, r1c1 to r3c3), and 3 at Level 2, one per border.
+      Inspect r1: the same 12 at Level 1, and nothing at Level 2.
+    shell:
+      - { node: b1, run: [isis-cli show adjacencies, isis-cli show database] }
+      - { node: r1, run: isis-cli show database }
+
+  - mark: 2. A border carries its area into Level 2
+  - expect: { isis_route: { node: b1, level: 1, prefix: 10.201.0.9/32, metric: 60, next_hop: 10.1.0.2 } }
+    within: 30
+  - expect: { isis_route: { node: b2, level: 2, prefix: 10.201.0.9/32, metric: 70, next_hop: 10.0.12.1 } }
+    within: 30
+    name: b2 reaches area 1's r3c3 over b1
+  - expect: { isis_route: { node: b3, level: 2, prefix: 10.201.0.9/32, metric: 70, next_hop: 10.0.13.1 } }
+  - pause: >-
+      Inspect b1, IS-IS routes, and filter on 10.201.0.9: r3c3's loopback,
+      in area 1's grid. At Level 1 it is 60 via s1: b1 to s1, s1 to r1c1,
+      then four grid hops, 10 each. At Level 2 it is b1's own: b1 puts it
+      in its Level 2 LSP at 60. Inspect b2, IS-IS routes: 70 via
+      10.0.12.1, b1. b2 adds its link to b1 to what b1 says.
+    shell:
+      - { node: b1, run: isis-cli show routes 1 }
+      - { node: b2, run: isis-cli show routes 2 }
+
+  - mark: 3. The attached bit and the default route
+  - expect: { isis_lsp: { node: r1, level: 1, lsp_id: b1.00-00, att: true } }
+    within: 15
+  - expect: { isis_route: { node: r1, prefix: 0.0.0.0/0, metric: 10, next_hop: 10.1.1.1 } }
+    name: r1 follows b1's attached bit
+  - expect: { isis_route: { node: r1, prefix: 10.255.0.22/32, present: false } }
+    name: r1 knows only its own area
+  - expect: { ping: { node: r1, from: 10.255.0.21, to: 10.255.0.22, count: 5 } }
+    within: 15
+    name: r1 pings r2 by its default route
+  - pause: >-
+      Inspect r1, IS-IS LSPs: b1.00-00 reads 1/0/0 under ATT/P/OL. b1 sets
+      the attached bit because it reaches another area (RFC 1142 7.2.9.2).
+      r1's IS-IS routes: no route to area 2 or 3, but 0.0.0.0/0, metric 10,
+      via 10.1.1.1, b1. On the map, Path from r1, 10.255.0.21 to
+      10.255.0.22: out r1, b1, b2, r2, and back r2, b2, b1, r1.
+    shell:
+      - { node: r1, run: [isis-cli show routes, ip route, ping -c 3 -I 10.255.0.21 10.255.0.22] }
+
+  - mark: 4. A backbone link goes down
+  - interface: b1:eth1
+    state: down
+  - expect: { isis_route: { node: b2, level: 2, prefix: 10.201.0.9/32, metric: 80, next_hop: 10.0.23.2 } }
+    within: 15
+    measure: reroute
+  - expect: { ping: { node: r1, from: 10.255.0.21, to: 10.255.0.22, count: 5 } }
+    within: 15
+    name: r1 still pings r2, now through b3
+  - expect: { isis_lsp: { node: r1, level: 1, lsp_id: b1.00-00, att: true } }
+    name: b1 still reaches other areas, through b3
+  - pause: >-
+      b1 to b2 is down. Inspect b2, IS-IS routes: 10.201.0.9/32 is now 80
+      via 10.0.23.2, b3, the long way. b1 still reaches area 3, and area 2
+      through it, so its attached bit stays and r1 keeps its default. Path
+      from r1, 10.255.0.21 to 10.255.0.22: out r1, b1, b3, b2, r2, and
+      back the same way. The Events pane has b2's Level 2 routes, each
+      changed after its adjacency on eth1 went down.
+    shell:
+      - { node: b2, run: isis-cli show routes 2 }
+      - { node: b1, run: isis-cli show adjacencies }
+  - interface: b1:eth1
+    state: up
+  - expect: { isis_route: { node: b2, level: 2, prefix: 10.201.0.9/32, metric: 70, next_hop: 10.0.12.1 } }
+    within: 30
+    measure: restore
+
+  - mark: 5. A border cut off from Level 2
+  - interface: b1:eth1
+    state: down
+  - interface: b1:eth2
+    state: down
+  - expect: { isis_lsp: { node: r1, level: 1, lsp_id: b1.00-00, att: false } }
+    within: 15
+    measure: attached_cleared
+  - expect: { isis_route: { node: r1, prefix: 0.0.0.0/0, present: false } }
+    within: 10
+    name: r1 has no default route
+  - expect: { ping: { node: r1, from: 10.255.0.21, to: 10.255.0.22, count: 3, reachable: false } }
+    within: 10
+    name: r1 cannot reach r2
+  - expect: { isis_route: { node: b2, level: 2, prefix: 10.201.0.9/32, present: false } }
+    within: 15
+    name: b2 loses area 1
+  - expect: { isis_route: { node: r1, prefix: 10.201.0.9/32, metric: 60 } }
+    name: area 1 still works inside
+  - pause: >-
+      Both of b1's backbone links are down. b1 reaches no other area, so it
+      clears the attached bit: r1's IS-IS LSPs show b1.00-00 at 0/0/0, and
+      r1's IS-IS routes have no 0.0.0.0/0. r1 still reaches its own area,
+      10.201.0.9/32 at 60. Inspect b2: area 1's prefixes are gone from its
+      Level 2 routes. The Events pane has r1's route 0.0.0.0/0 removed,
+      after b1's new LSP.
+    shell:
+      - { node: r1, run: [isis-cli show database, isis-cli show routes, ping -c 3 -I 10.255.0.21 10.255.0.22] }
+  - interface: b1:eth1
+    state: up
+  - interface: b1:eth2
+    state: up
+  - expect: { isis_lsp: { node: r1, level: 1, lsp_id: b1.00-00, att: true } }
+    within: 30
+    measure: attached_set
+  - expect: { isis_route: { node: r1, prefix: 0.0.0.0/0, next_hop: 10.1.1.1 } }
+    within: 10
+  - expect: { isis_route: { node: b2, level: 2, prefix: 10.201.0.9/32, metric: 70, next_hop: 10.0.12.1 } }
+    within: 15
+  - expect: { ping: { node: r1, from: 10.255.0.21, to: 10.255.0.22, count: 5 } }
+    within: 15
+    name: r1 pings r2 again
+  - pause: >-
+      Both links are back. b1 sets the attached bit again, r1 has its
+      default route, b2 reaches 10.201.0.9/32 at 70 over b1, and r1 pings
+      r2. The lab is as it started.

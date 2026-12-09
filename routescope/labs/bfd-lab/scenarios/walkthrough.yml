@@ -1,0 +1,148 @@
+# A scenario for routescope's Scenarios panel (routescope docs/scenarios.md).
+name: Walkthrough, BFD against the hold time
+description: >
+  A teaching walkthrough of the lab, paused at each point worth looking
+  at. 100% loss on r1 to r2, a link that stays up, twice: with BFD, r1
+  finds it in under a second and moves its traffic to r3; with BFD set
+  AdminDown, it waits out IS-IS's 30 s hold time. Then bfd4r-sim on s1 goes silent, and
+  r2 declares its session Down. Each pause says which pane and node to
+  open; its commands are for the node's Shell. Press Resume to go on.
+timeout: 600
+
+steps:
+  - expect: { isis_adjacencies: { node: r1, up: 2 } }
+    within: 60
+  - expect: { bfd_session: { node: r1, peer: 10.0.12.2, state: up } }
+    within: 30
+  - expect: { bfd_session: { node: r2, peer: 10.0.12.1, state: up } }
+    within: 30
+  - expect: { bfd_session: { node: r1, peer: 10.0.13.2, state: up } }
+    within: 30
+  - expect: { isis_route: { node: r1, prefix: 10.255.0.3/32, metric: 20, next_hop: 10.0.12.2 } }
+    within: 30
+
+  - mark: 1. BFD beside IS-IS
+  - pause: >-
+      Every IS-IS link has a BFD badge on the map, green while its sessions
+      are Up. Inspect r1, BFD sessions: one per neighbor, TX ms 300, Mult
+      3, Detect ms 900, client isisd. r1's IS-IS neighbors: Hold counts down
+      from 30, hellos every 3 s, 10 missed. So BFD finds a dead neighbor in
+      under a second, IS-IS alone in 30. r1's IS-IS routes: r3's loopback,
+      10.255.0.3/32, is 20 via 10.0.12.2, r2; the direct link costs 30.
+    shell:
+      - { node: r1, run: [bfd4r-cli show.sessions --pretty, isis-cli show adjacencies, isis-cli show routes] }
+
+  - mark: 2. 100% loss on r1 to r2, with BFD
+  - netem: r1:eth1
+    loss: 100%
+  - expect: { ping: { node: r1, from: 10.255.0.1, to: 10.255.0.3, count: 3 } }
+    within: 60
+    measure: failover
+  - expect: { isis_route: { node: r1, prefix: 10.255.0.3/32, metric: 30, next_hop: 10.0.13.2 } }
+  - expect: { isis_adjacency: { node: r1, neighbor: r2, state: down } }
+  - expect: { bfd_session: { node: r1, peer: 10.0.12.2, state: absent } }
+    within: 15
+  - pause: >-
+      r1's eth1 drops every packet but stays up, so carrier says nothing.
+      BFD missed three packets, declared the session Down, and isisd took
+      the adjacency down at once. The badge on r1 to r2 is red. r1's IS-IS
+      routes: 10.255.0.3/32 is now 30 via 10.0.13.2, the direct link, and
+      the ping to r3 goes. The Events pane has r1's session to 10.0.12.2
+      going from up to down (control_detection_time_expired), its
+      adjacency with r2 going down on that, and the session removed by
+      isisd. So r1's BFD sessions have only the one to r3 left.
+    shell:
+      - { node: r1, run: [bfd4r-cli show.sessions --pretty, isis-cli show routes, ping -c 3 -I 10.255.0.1 10.255.0.3] }
+  - netem: r1:eth1
+    clear: true
+  - expect: { isis_route: { node: r1, prefix: 10.255.0.3/32, next_hop: 10.0.12.2 } }
+    within: 60
+    measure: restore
+  - expect: { bfd_session: { node: r1, peer: 10.0.12.2, state: up } }
+    within: 30
+
+  - mark: 3. The same loss, with BFD AdminDown
+  - bfd: admin_down
+    node: r1
+    peer: 10.0.12.2
+  - bfd: admin_down
+    node: r2
+    peer: 10.0.12.1
+  - expect: { bfd_session: { node: r1, peer: 10.0.12.2, state: admin_down } }
+    within: 5
+  - expect: { isis_adjacencies: { node: r1, up: 2 } }
+    name: AdminDown takes no adjacency down
+  - pause: >-
+      Both ends of r1 to r2 set their BFD session AdminDown. Its badge is
+      grey, and r1's BFD sessions read AdminDown for 10.0.12.2. RFC 5882
+      section 4.2: a router does not act on an AdminDown session, so the
+      adjacency stays up. Resume puts the same loss on the link; IS-IS
+      now finds it alone.
+    shell:
+      - { node: r1, run: bfd4r-cli show.sessions --pretty }
+  - netem: r1:eth1
+    loss: 100%
+  - expect: { ping: { node: r1, from: 10.255.0.1, to: 10.255.0.3, count: 2, reachable: false } }
+    within: 10
+    name: traffic to r3 is lost
+  - expect: { isis_route: { node: r1, prefix: 10.255.0.3/32, next_hop: 10.0.12.2 } }
+    name: r1 still sends it to r2
+  - expect: { ping: { node: r1, from: 10.255.0.1, to: 10.255.0.3, count: 3 } }
+    within: 90
+    measure: failover_without_bfd
+  - expect: { isis_route: { node: r1, prefix: 10.255.0.3/32, next_hop: 10.0.13.2 } }
+  - expect: { bfd_session: { node: r1, peer: 10.0.12.2, state: absent } }
+    within: 15
+  - expect: { bfd_session: { node: r2, peer: 10.0.12.1, state: absent } }
+    within: 15
+  - pause: >-
+      This time r1 sent its traffic to r2 into the loss until the hold time
+      ran out, about 30 s, against under a second with BFD. The report's
+      failover_without_bfd has the time. The Events pane has r1's
+      adjacency with r2 going down: holding time of 30 s expired without
+      a hello. With the adjacency
+      gone, both routers let go of their AdminDown sessions; the next ones
+      will be new.
+    shell:
+      - { node: r1, run: [isis-cli show adjacencies, isis-cli show routes] }
+  - netem: r1:eth1
+    clear: true
+  - expect: { isis_route: { node: r1, prefix: 10.255.0.3/32, next_hop: 10.0.12.2 } }
+    within: 60
+  - expect: { bfd_session: { node: r1, peer: 10.0.12.2, state: up } }
+    within: 30
+    name: a new session, Up by itself
+
+  - mark: 4. s1 goes silent
+  - bfd: stop
+    node: s1
+    continue: true
+  - bfd: peer
+    node: s1
+    to: 10.0.24.1
+  - expect: { bfd_session: { node: r2, peer: 10.0.24.2, interface: eth3, state: up } }
+    within: 30
+  - bfd: behave
+    node: s1
+    behaviour: silent
+  - expect: { bfd_session: { node: r2, peer: 10.0.24.2, state: down } }
+    within: 5
+    measure: detect
+  - pause: >-
+      s1 is bfd4r-sim, BFD's injector, and runs no IS-IS. Told to go
+      silent, it stopped sending. Inspect r2, BFD sessions: the one on
+      eth3 to 10.0.24.2 is Down, its Diag says its detection time expired.
+      The session stays: its client is the lab, not isisd, so nobody lets
+      go of it. The badge on r2 to s1 is red.
+    shell:
+      - { node: r2, run: bfd4r-cli show.sessions --pretty }
+  - bfd: stop
+    node: s1
+  - bfd: peer
+    node: s1
+    to: 10.0.24.1
+  - expect: { bfd_session: { node: r2, peer: 10.0.24.2, state: up } }
+    within: 15
+  - pause: >-
+      s1 has a new session, and r2's is Up again. The lab is as it
+      started.
