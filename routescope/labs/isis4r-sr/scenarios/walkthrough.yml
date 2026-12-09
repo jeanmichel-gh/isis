@@ -1,0 +1,132 @@
+# A scenario for routescope's Scenarios panel (routescope docs/scenarios.md).
+name: Walkthrough, SR-MPLS labels
+description: >
+  A teaching walkthrough of the lab, paused at each point worth looking
+  at. Every router learns every SRGB from IS-IS, turns each Prefix-SID
+  into a label from the next router's block, and installs it in the
+  kernel. A ping crosses on those labels. Then r1's link to r2 goes down
+  and comes back. Each pause says which pane and node to open; its
+  commands are for the node's Shell or vtysh. Press Resume to go on.
+timeout: 600
+
+steps:
+  - expect: { isis_adjacencies: { node: r1, level: 2, up: 2 } }
+    within: 60
+  - expect: { isis_adjacencies: { node: r2, level: 2, up: 3 } }
+    within: 60
+  - expect: { isis_route: { node: r1, prefix: 10.255.0.4/32, metric: 30 } }
+    within: 60
+
+  - mark: 1. Every router learns every block
+  - expect: { isis_lsdb: { node: r1, level: 2, count: 14 } }
+    within: 30
+  - pause: >-
+      Each card in the Nodes pane gives its router's SRGB: 16000-23999 on
+      f1 and f2, 17000-24999 on r1, 18000-25999 on r2, 19000-26999 on s1.
+      They differ on purpose, so a label from the wrong block would show.
+      Inspect r1, SR nodes: 14 routers, each with its SRGB and Node-SID,
+      the nine of s1's grid among them, r3c3 with its own 21000-28999.
+      Node-SID reads "4 (17004)" for f2: index 4, and r1's label for it,
+      r1's SRGB start plus 4. Inspect f1: FRR lists the same 14.
+    shell:
+      - { node: r1, run: isis-cli show segment_routing }
+      - { node: f1, terminal: cli, run: [show isis segment-routing node, show isis database detail r1.00-00] }
+
+  - mark: 2. From shortest paths to labels
+  - expect: { mpls_label: { node: f1, label: 16004, op: swap, out_label: 17004, next_hop: r1, state: installed } }
+    within: 30
+  - expect: { mpls_label: { node: r1, label: 17004, op: swap, out_label: 18004, next_hop: r2, state: installed } }
+    within: 30
+  - expect: { mpls_label: { node: r2, label: 18004, op: php, next_hop: f2, state: installed } }
+    within: 30
+  - expect: { mpls_label: { node: r1, label: 17001, op: php, next_hop: f1, state: installed } }
+  - expect: { mpls_label: { node: r1, label: 17003, op: php, next_hop: r2, state: installed } }
+  - expect: { mpls_label: { node: r1, label: 17002, present: false } }
+    name: no router sends r1 its own Node-SID's label
+  - pause: >-
+      Inspect r1, MPLS labels. f2's Node-SID, index 4, comes in as 17004,
+      from r1's block, and is swapped to 18004, from r2's block, toward
+      10.0.23.2, r2. 17001 and 17003 are Pop (PHP): the next hop owns the
+      SID. There is no 17002, r1's own. The two Adj-SIDs, 15000 and 15001,
+      come from the SRLB, one per neighbor. Kernel reads Installed: each
+      entry is in the kernel's label table. Inspect r2: 18004 is Pop (PHP)
+      toward f2. Inspect f1, FRR: 16004 is swapped to 17004 toward r1.
+    shell:
+      - { node: r1, run: [isis-cli show labels, ip -M route] }
+      - { node: r2, run: ip -M route }
+      - { node: f1, terminal: cli, run: show mpls table }
+
+  - mark: 3. One index, a label per hop
+  - expect: { mpls_label: { node: f1, label: 16101, op: swap, out_label: 17101, next_hop: r1, state: installed } }
+    within: 30
+  - expect: { mpls_label: { node: r1, label: 17101, op: swap, out_label: 18101, next_hop: r2, state: installed } }
+    within: 30
+  - expect: { mpls_label: { node: r2, label: 18101, op: swap, out_label: 19101, next_hop: s1, state: installed } }
+    within: 30
+  - pause: >-
+      The grid's r1c1 has index 101. f1 sends 17101 to r1, r1 swaps it to
+      18101 toward r2, and r2 swaps it to 19101 toward s1, in s1's block.
+      Filter each router's MPLS labels on 101 to see it. s1's own MPLS
+      labels read Missing in the Kernel column: a simulator installs no
+      labels, and its grid forwards nothing.
+    shell:
+      - { node: r2, run: "ip -M route | grep 18101" }
+      - { node: f1, terminal: cli, run: show mpls table 16101 }
+
+  - mark: 4. A ping on labels
+  - expect: { isis_route: { node: f1, prefix: 10.255.0.4/32, label: 17004 } }
+    within: 30
+  - expect: { isis_route: { node: r1, prefix: 10.255.0.4/32, next_hop: 10.0.23.2, label: 18004 } }
+    within: 30
+  - expect: { ping: { node: f1, from: 10.255.0.1, to: 10.255.0.4, count: 3 } }
+    within: 30
+    name: f1 pings f2 from its loopback
+  - pause: >-
+      Inspect f1, IS-IS routes: 10.255.0.4/32 goes to 10.0.12.1 with
+      [17004], the label f1 pushes. On r1 it is [18004]. On the map, Path
+      from f1, 10.255.0.1 to 10.255.0.4: f1, r1, r2, f2, and back the same
+      way. To see the labels on the wire, start the tcpdump on r1, then
+      the ping on f1: 17004 into r1 on eth1, 18004 out on eth2, and the
+      reply comes back from r2 as 17001.
+    shell:
+      - { node: r1, run: ["tcpdump -n -c 4 -i eth1 'icmp or mpls'", "tcpdump -n -c 4 -i eth2 'icmp or mpls'"] }
+      - { node: f1, run: ping -c 2 -I 10.255.0.1 10.255.0.4 }
+
+  - mark: 5. r1's link to r2 goes down
+  - interface: r1:eth2
+    state: down
+  - expect: { isis_route: { node: r1, prefix: 10.255.0.4/32, present: false } }
+    within: 60
+    measure: lost
+  - expect: { mpls_label: { node: r1, label: 17004, present: false } }
+    within: 30
+  - expect: { mpls_label: { node: r1, label: 17001, op: php, next_hop: f1, state: installed } }
+    name: what stays is toward f1
+  - expect: { mpls_label: { node: f1, label: 16004, present: false } }
+    within: 30
+  - expect: { ping: { node: f1, from: 10.255.0.1, to: 10.255.0.4, count: 2, reachable: false } }
+    within: 30
+  - pause: >-
+      r1's eth2 is down, and the line has no other path. Inspect r1, MPLS
+      labels: two entries are left, both toward f1, its Adj-SID and 17001.
+      Every label through r2 is gone, from the table and from the kernel.
+      f1 has no 16004 left, and its ping to f2 fails. The Events pane has
+      r1's carrier lost on eth2, its adjacency with r2 down, and its routes
+      through r2 removed.
+    shell:
+      - { node: r1, run: [isis-cli show labels, ip -M route] }
+      - { node: f1, run: ping -c 2 -I 10.255.0.1 10.255.0.4 }
+  - interface: r1:eth2
+    state: up
+  - expect: { isis_route: { node: r1, prefix: 10.255.0.4/32, metric: 30 } }
+    within: 60
+    measure: restored
+  - expect: { mpls_label: { node: r1, label: 17004, op: swap, out_label: 18004, state: installed } }
+    within: 30
+  - expect: { mpls_label: { node: f1, label: 16004, op: swap, out_label: 17004, state: installed } }
+    within: 30
+  - expect: { ping: { node: f1, from: 10.255.0.1, to: 10.255.0.4 } }
+    within: 30
+  - pause: >-
+      The link is back. r1's label table is whole again, 17004 to 18004
+      toward r2, and f1 pings f2 on labels. The lab is as it started.
