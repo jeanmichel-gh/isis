@@ -11,6 +11,7 @@ areas: [49.0002]
 level: 1
 metric_style: wide
 forwarding: true
+source: 10.255.0.22            # sent from the loopback, so a ping comes back (docs/isisd.md)
 minimum_lsp_interval: 1
 prefixes:
   - { prefix: 10.255.0.22/32, metric: 0 }

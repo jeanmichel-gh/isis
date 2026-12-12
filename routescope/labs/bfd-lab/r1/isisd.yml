@@ -6,6 +6,7 @@ areas: [49.0001]
 level: 1
 metric_style: wide
 forwarding: true
+source: 10.255.0.1            # sent from the loopback, so a ping comes back (docs/isisd.md)
 # A change to its own LSP goes out at once after a quiet time, then backs
 # off: 1, 2, 4 s and so on up to 30 s (docs/design/lsp-generation.md).
 lsp_generation: { initial: 0, secondary: 1, maximum: 30 }

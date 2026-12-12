@@ -10,6 +10,7 @@ areas: [49.0003]
 level: 1-2
 metric_style: wide
 forwarding: true
+source: 10.255.0.3            # sent from the loopback, so a ping comes back (docs/isisd.md)
 # Regenerate an LSP 1 s after a change, not the default 30 s, so the other
 # borders see a change in the area within the time the scenarios allow.
 minimum_lsp_interval: 1
