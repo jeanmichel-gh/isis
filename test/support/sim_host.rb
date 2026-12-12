@@ -33,9 +33,13 @@ class SimHost
   # Link::SimulatedCarrier.
   attr_accessor :carrier
 
-  def forwarding(level, interfaces:)
+  def forwarding(level, interfaces:, source: nil)
+    (@sources ||= {})[level] = source
     @adapters[level] = SimAdapter.new(interfaces)
   end
+
+  # The source: each level's adapter was made with, by level.
+  def sources = @sources || {}
 
   # The host's routes for redistribution: none unless a test sets them.
   attr_writer :routes

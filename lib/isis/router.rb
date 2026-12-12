@@ -61,6 +61,9 @@ module ISIS
   #                                 docs/design/lsp-generation.md); not with
   #                                 minimum_lsp_interval
   #   forwarding: false             install routes through the host
+  #   source: 10.255.0.1            the address the host sends from on the
+  #                                 routes it installs, its loopback; one per
+  #                                 family at most (Forwarding::Netlink)
   #   leak: [prefix, ...]           Level 2 routes leaked into Level 1
   #   summaries: [{prefix:, metric:}]
   #   redistribute: {kinds:, metric:, external:, interval:}
@@ -653,10 +656,11 @@ module ISIS
         end
       end
       @adapters = {}
+      src = source_address
       if @config.fetch(:forwarding, false)
         names = both? ? lan_names : {}
         @levels.each do |l|
-          adapter = @host.forwarding(l, interfaces: names)
+          adapter = @host.forwarding(l, interfaces: names, source: src)
           next unless adapter
 
           adapter.flush
@@ -670,6 +674,20 @@ module ISIS
       @summary = both? ? Spf::Summary.new(originator: @originators[2], log: @log, summaries: @config.fetch(:summaries, [])) : nil
       @redistributions = build_redistributions
       @decisions = @levels.to_h { |l| [l, decision(l)] }
+    end
+
+    # source:, the address the routes this system installs send from, as a
+    # string, or nil. Refused when it is not a host address.
+    def source_address
+      s = @config[:source] or return nil
+      a = begin
+        IPAddr.new(s.to_s)
+      rescue IPAddr::Error
+        raise ArgumentError, "source: #{s.inspect} is not an address"
+      end
+      raise ArgumentError, "source: #{s} is a prefix; give one address" unless a.prefix == (a.ipv6? ? 128 : 32)
+
+      a.to_s
     end
 
     # The backoff's settings, the defaults filled in, or nil for the fixed

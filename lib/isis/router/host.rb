@@ -28,8 +28,8 @@ module ISIS
 
       # Level 1 at priority 21 and Level 2 at 22, so a prefix both reach
       # goes by Level 1 (RFC 1142 7.2.12).
-      def forwarding(level, interfaces: {})
-        Forwarding::Netlink.new(log: @log, priority: 20 + level, interfaces: interfaces)
+      def forwarding(level, interfaces: {}, source: nil)
+        Forwarding::Netlink.new(log: @log, priority: 20 + level, interfaces: interfaces, source: source)
       end
 
       # Make the host take TI-LFA's backup routes when a link loses carrier:

@@ -43,6 +43,15 @@ Every link is point-to-point, metric 10.
 | bN:eth4 - rN:eth1 | 10.N.1.0/30 | 1 |
 | rN:eth2 - sN:eth2 | 10.N.2.0/30 | 1 |
 
+## Forwarding
+
+The lab forwards. From any `b` or `r` router's terminal, `ping` reaches any other `b` or `r` router's loopback, 10.255.0.1 to .3 and 10.255.0.21 to .23. Each router sends from its own loopback (`source:` in its `isisd.yml`), since IS-IS here carries loopbacks and no link subnet. An `r` router reaches the other areas by its default route to its border.
+
+Two things do not forward, by design:
+
+- The simulators, `s1` to `s3`, and their grids. A grid's systems are simulated, so a path into one stops at its simulator, and its loopbacks and the 3N.0.x.0/24 prefixes answer no ping.
+- The links. Ping loopbacks across the lab; a link address is reached from the routers on that link.
+
 ## What to look for
 
 - **Between borders, only Level 2 comes up.** RFC 1142 section 7.1.3: "The procedures for establishing an adjacency between two level 1 ISs require that there be at least one area address in common between their two manualAreaAddresses lists". Each border has 2 adjacencies at Level 1 (its `s` and its `r`) and 2 at Level 2.

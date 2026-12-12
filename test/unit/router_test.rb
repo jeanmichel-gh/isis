@@ -137,6 +137,24 @@ class TestRouter < Minitest::Test
     assert_equal({ "lan-l1" => "lan", "lan-l2" => "lan" }, host.adapters[1].interfaces)
   end
 
+  # source: reaches each level's adapter, so the routes it installs send
+  # from the loopback; a prefix or a word in its place is refused.
+  def test_forwarding_with_a_source
+    router({ system_id: "0000.0000.000c", level: "1-2", forwarding: true, source: "10.255.0.12",
+             interfaces: [{ name: "lan", network: "broadcast" }] }, { "lan" => "00:00:00:00:00:0c" })
+    assert_equal({ 1 => "10.255.0.12", 2 => "10.255.0.12" }, @routers.last.last.sources)
+  end
+
+  def test_a_source_must_be_one_address
+    ["10.255.0.0/24", "loopback"].each do |bad|
+      e = assert_raises(ArgumentError) do
+        router({ system_id: "0000.0000.000c", level: "1", forwarding: true, source: bad,
+                 interfaces: [{ name: "lan", network: "broadcast" }] }, { "lan" => "00:00:00:00:00:0c" })
+      end
+      assert_match(/source:/, e.message)
+    end
+  end
+
   def test_forwarding_installs_routes
     a, b = pair({ forwarding: true })
     [a, b].each(&:start)

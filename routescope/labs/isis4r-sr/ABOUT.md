@@ -61,6 +61,12 @@ Each undo brings the 9 back. The out-labels stay in s1's block (19xxx), since s1
 
 How fast: a change reaches r2's kernel in 30 to 300 ms. A change to an LSP that s1 sent less than 5 s before waits until those 5 s are up: s1's point-to-point link to r2 sends the same LSP at most every 5 s (`MINIMUM_LSP_TRANSMISSION_INTERVAL` in `lib/isis/adjacency/p2p_circuit.rb`). `s1--r1c1` up after a 10 s gap showed in 147 ms; after a 2 s gap, in 2.9 s. Actions run one after the other each took about 4.8 s for this reason.
 
+## Forwarding
+
+The lab forwards, on labels. From any of `f1`, `r1`, `r2` and `f2`, `ping` reaches the others' loopbacks, 10.255.0.1 to .4. `r1` and `r2` send from their loopbacks (`source:` in their `isisd.yml`), since isis4r advertises loopbacks and no link subnet; FRR's `f1` and `f2` advertise their links.
+
+`s1` and the grid behind it are simulated: their Node-SIDs are in every label table, but nothing answers a ping there.
+
 ## Scenario
 
 `scenarios/sr-break.yml`, "Break the SR path", runs in routescope's Scenarios panel:

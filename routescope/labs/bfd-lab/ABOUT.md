@@ -30,6 +30,10 @@ r2's bfdd4r also has a session to s1, added at start by `bfd4r-cli
 session.add ... client=lab`, since s1 is not an IS-IS neighbor. s1
 opens its side when it starts (`s1/peer.rb`).
 
+## Forwarding
+
+The lab forwards. From any of `r1`, `r2` and `r3`, `ping` reaches the other two loopbacks, 10.255.0.1 to .3. Each sends from its loopback (`source:` in its `isisd.yml`), since isis4r advertises loopbacks and no link subnet. `s1` is bfd4r-sim, a BFD speaker with no routes: it answers nothing past its own link.
+
 ## Scenarios
 
 | Scenario | What it shows |
