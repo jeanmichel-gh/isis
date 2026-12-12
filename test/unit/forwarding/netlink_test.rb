@@ -69,6 +69,29 @@ class TestForwardingNetlink < Minitest::Test
                  "0800040003000000" "080005000a000c02", hex(m)
   end
 
+  # With a source, RTA_PREFSRC (type 7) after RTA_PRIORITY: 0800 0700
+  # 0aff000c, 10.255.0.12, as `ip route add ... src 10.255.0.12` sends
+  # it. Length 76, eight more than without.
+  def test_one_next_hop_with_a_source
+    nl = ISIS::Forwarding::Netlink.new(log: @log, socket: nil, source: "10.255.0.12")
+    m = nl.new_message(:ipv4, "192.0.2.2/32", [[3, "10.0.12.2"]])
+    assert_equal "4c000000" "1800" "0505" "01000000" "00000000" \
+                 "022000" "00" "fe" "bb" "00" "01" "00000000" \
+                 "08000f00fe000000" "08000100c0000202" "0800060014000000" "080007000aff000c" \
+                 "0800040003000000" "080005000a000c02", hex(m)
+  end
+
+  # An IPv4 source says nothing of an IPv6 route, which goes as before.
+  def test_a_source_is_for_its_own_family
+    nl = ISIS::Forwarding::Netlink.new(log: @log, socket: nil, source: "10.255.0.12")
+    plain = ISIS::Forwarding::Netlink.new(log: @log, socket: nil)
+    assert_equal hex(plain.new_message(:ipv6, "2001:db8::2/128", [[3, "fe80::2"]])),
+                 hex(nl.new_message(:ipv6, "2001:db8::2/128", [[3, "fe80::2"]]))
+    v6 = ISIS::Forwarding::Netlink.new(log: @log, socket: nil, source: "2001:db8::c")
+    assert_includes hex(v6.new_message(:ipv6, "2001:db8::2/128", [[3, "fe80::2"]])),
+                    "1400" "0700" "20010db800000000000000000000000c"
+  end
+
   # RTA_MULTIPATH, 2400 0900: 36 octets, two rtnexthops of 16 each, 1000
   # length, 00 flags, 00 hops, ifindex, then RTA_GATEWAY. Length 88.
   def test_several_next_hops

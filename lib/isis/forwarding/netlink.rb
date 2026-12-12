@@ -33,6 +33,13 @@ module ISIS
     # exclusively by use of level 1 routeing". Neither withdrawal touches
     # the other's.
     #
+    # +source+, when given, is the address the host sends from on a route
+    # of its family: RTA_PREFSRC, as `ip route add ... src ADDRESS` and
+    # FRR's `set src` put it. A router's loopback there makes a ping or a
+    # traceroute from it come back, though the IGP carries no link subnet.
+    # The kernel refuses a route whose source is not one of the host's own
+    # addresses, so it must be on an interface before the first route.
+    #
     # Logging: each operation at debug, and a refusal from the kernel at
     # warn with its errno. A refused operation returns false; nothing
     # raises, so a route the kernel will not take does not stop the router.
@@ -53,6 +60,7 @@ module ISIS
       RTA_OIF = 4
       RTA_GATEWAY = 5
       RTA_PRIORITY = 6
+      RTA_PREFSRC = 7
       RTA_MULTIPATH = 9
       RTA_TABLE = 15
       # MPLS, from linux/rtnetlink.h, lwtunnel.h and mpls_iptunnel.h (printed
@@ -118,8 +126,10 @@ module ISIS
       # +interfaces+ maps a circuit name to its interface where the two
       # differ; otherwise the circuit's name is its interface. +socket+ is
       # for a test; by default one is opened on first use.
-      def initialize(log:, priority: 20, table: RT_TABLE_MAIN, protocol: RTPROT_ISIS, interfaces: {}, socket: nil)
+      def initialize(log:, priority: 20, table: RT_TABLE_MAIN, protocol: RTPROT_ISIS, interfaces: {}, socket: nil,
+                     source: nil)
         @log = log
+        @source = source && IPAddr.new(source)
         @priority = priority
         @table = table
         @protocol = protocol
@@ -280,7 +290,7 @@ module ISIS
       def new_message(family, prefix, hops, priority: @priority)
         addr, len = split(prefix)
         attrs = attr(RTA_TABLE, [@table].pack("L")) + attr(RTA_DST, addr.hton) +
-                attr(RTA_PRIORITY, [priority].pack("L"))
+                attr(RTA_PRIORITY, [priority].pack("L")) + prefsrc(family)
         if hops.size == 1
           ifindex, gateway, label = hops.first
           attrs += attr(RTA_OIF, [ifindex].pack("l")) + attr(RTA_GATEWAY, IPAddr.new(gateway).hton) + encap(label)
@@ -346,7 +356,7 @@ module ISIS
         encap = attr(SEG6_IPTUNNEL_SRH, [SEG6_MODES.fetch(mode)].pack("L") + srh)
         attrs = attr(RTA_TABLE, [@table].pack("L")) + attr(RTA_DST, addr.hton) + attr(RTA_ENCAP | NLA_F_NESTED, encap) +
                 attr(RTA_ENCAP_TYPE, [LWTUNNEL_ENCAP_SEG6].pack("S")) + attr(RTA_PRIORITY, [priority].pack("L")) +
-                attr(RTA_OIF, [ifindex].pack("l"))
+                prefsrc(:ipv6) + attr(RTA_OIF, [ifindex].pack("l"))
         header(RTM_NEWROUTE, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE,
                rtmsg(:ipv6, len, RT_SCOPE_UNIVERSE, RTN_UNICAST) + attrs)
       end
@@ -460,6 +470,13 @@ module ISIS
       def rtmsg(family, dst_len, scope, type)
         f = family == :any ? 0 : FAMILIES.fetch(family)
         [f, dst_len, 0, 0, @table < 256 ? @table : 0, @protocol, scope, type, 0].pack("C8L").b
+      end
+
+      # RTA_PREFSRC for a route of +family+, when +source+ is of that family.
+      def prefsrc(family)
+        return "".b unless @source && (family == :ipv6) == @source.ipv6?
+
+        attr(RTA_PREFSRC, @source.hton)
       end
 
       def attr(type, value)

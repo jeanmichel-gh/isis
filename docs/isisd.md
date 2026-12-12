@@ -40,6 +40,7 @@ metric_style: wide          # wide, narrow or transition
 prefixes:
   - { prefix: 192.0.2.1/32, metric: 0 }
 forwarding: true            # install routes in the kernel
+source: 192.0.2.1           # and send from this address on them
 interfaces:
   - name: eth1
     network: point-to-point
@@ -49,6 +50,16 @@ interfaces:
     network: broadcast
     priority: 100
 ```
+
+`source:` is the address the host sends from on every route isisd
+installs, as `ip route add ... src` and FRR's `set src` set it: the
+router's loopback, one of its `prefixes`. isisd advertises its prefixes
+and no link subnet, so without it a ping from a router leaves from its
+link address and the far router has no route back to it. With it, `ping`
+and `traceroute` from any router reach any other's loopback. One address,
+for the routes of its own family. The kernel refuses a route whose
+source is not one of the host's addresses, so put it on `lo` before
+isisd starts.
 
 Segment routing over MPLS (RFC 8667) is off unless `segment_routing` is
 there. With it, the LSPs carry TLV 242 (SRGB, SR-Algorithm 0, SRLB), the
