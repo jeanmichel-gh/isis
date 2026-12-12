@@ -63,7 +63,7 @@ Two things do not forward, by design:
 
 | Scenario | Does | Checks |
 |----------|------|--------|
-| `baseline` | nothing | the adjacencies by level; area 1 in b2's Level 2 at 70; the attached bit on each border; each `r`'s default route; r1 pings r2 and r3 pings r1 |
+| `baseline` | nothing | the adjacencies by level; area 1 in b2's Level 2 at 70; the attached bit on each border; each `r`'s default route; r1 pings r2 and r3 pings r1, from their loopbacks, then r1 pings r2 with no source given |
 | `backbone-link-down` | b1:eth1 down, then up | b2 reaches area 1 through b3 at 80, and r1 still pings r2; then 70 again |
 | `border-cut-off` | b1:eth1 and b1:eth2 down, then up | b1 clears the attached bit; r1 loses its default route and cannot ping r2; b2 loses area 1; all come back |
 | `area-prefix-withdraw` | s1's r3c3 withdraws 31.0.0.0/24 x 10, then advertises | b2 and b3 lose them at Level 2, then get them back |
