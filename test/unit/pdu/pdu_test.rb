@@ -200,3 +200,68 @@ class TestPduParsePolicy < Minitest::Test
     assert_raises(ArgumentError) { ISIS::Pdu::Psnp.new(octets(PSNP.sub(/\A(.{16})0013/, '\10005'))) }
   end
 end
+
+# The two lengths a layout computes, the Length Indicator in one octet and
+# the PDU Length in two, must fit their fields. One that does not would
+# wrap through pack and put a different PDU on the wire than was asked
+# for, so encode refuses it, as Tlv#encode refuses a value over 255.
+# CLAUDE.md, "The 255 octet limit is a packing problem": "Representability
+# checks still apply". A parsed PDU replays its lengths as they came.
+class TestPduComputedLengths < Minitest::Test
+  include PduFixtures
+
+  # Unknown TLVs that take +octets+ in all, framing included.
+  def tlvs(octets)
+    out = []
+    while octets.positive?
+      value = [octets - 2, 255].min
+      out << ISIS::Tlv::Unknown.new(199, "x" * value)
+      octets -= value + 2
+    end
+    out
+  end
+
+  def layouts(body)
+    t = tlvs(body)
+    {
+      "LSP" => ISIS::Pdu::Lsp.new(level: 1, lsp_id: "1921.6800.1001.00-00", lifetime: 1200, sequence: 1, tlvs: t),
+      "CSNP" => ISIS::Pdu::Csnp.new(level: 1, source_id: "1921.6800.1001.00", tlvs: t),
+      "PSNP" => ISIS::Pdu::Psnp.new(level: 1, source_id: "1921.6800.1001.00", tlvs: t),
+      "LAN hello" => ISIS::Pdu::LanHello.new(level: 1, circuit_type: :l1, source_id: "1921.6800.1001",
+                                             holding_time: 30, priority: 64, lan_id: "1921.6800.1001.01", tlvs: t),
+      "P2P hello" => ISIS::Pdu::P2pHello.new(circuit_type: :l1, source_id: "1921.6800.1001", holding_time: 30,
+                                             local_circuit_id: 1, tlvs: t)
+    }
+  end
+
+  def test_a_pdu_length_past_two_octets_raises
+    layouts(70_000).each do |name, pdu|
+      e = assert_raises(ArgumentError, name) { pdu.encode }
+      assert_match(/PDU Length/, e.message, name)
+    end
+  end
+
+  def test_a_pdu_length_of_65535_is_written
+    layouts(1000).each do |name, pdu|
+      body = 0xffff - pdu.fixed_length
+      octets = layouts(body)[name].encode
+      assert_equal 0xffff, octets.bytesize, name
+    end
+  end
+
+  # The Length Indicator is the fixed header, and the fixed header grows
+  # with the System ID: an LSP's is 21 octets plus the ID's width.
+  def test_a_length_indicator_past_one_octet_raises
+    fits = ISIS::Pdu::Lsp.new(level: 1, lsp_id: "aa" * 234 + "0000", lifetime: 1, sequence: 1)
+    assert_equal 255, fits.encode.getbyte(1)
+    over = ISIS::Pdu::Lsp.new(level: 1, lsp_id: "aa" * 235 + "0000", lifetime: 1, sequence: 1)
+    e = assert_raises(ArgumentError) { over.encode }
+    assert_match(/Length Indicator/, e.message)
+  end
+
+  # A PDU Length that lies, read from the wire, is still sent as it came.
+  def test_a_parsed_pdu_length_is_replayed
+    lie = PSNP.sub(/\A(.{16})0013/, '\1ffff')
+    assert_equal lie, ISIS::Pdu::Psnp.new(octets(lie)).to_shex
+  end
+end

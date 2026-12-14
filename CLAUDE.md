@@ -1371,6 +1371,14 @@ library's one rule about refusing covers both cases from the same side: it
 refuses when it cannot produce the octets, never when it disapproves of
 them.
 
+**Every length the library computes is checked against its field, and none
+wraps through `pack`.** A TLV's or a sub-TLV's length past 255 raises in
+`Tlv#encode`, a framed sub-TLV list's in `FramedList`, and a PDU's Length
+Indicator past 255 or PDU Length past 65535 in `Pdu::Layout`. A length
+read from the wire is replayed as it came, right or wrong, and is never
+checked. To send a computed length that lies, override `encode` on the
+one object or patch the octets, as the computed fields section says.
+
 **The builder encodes each child once, keeps the bytes, and measures them.
 It does not predict sizes with arithmetic.** Predicting contradicts the
 composition rule two sections up: if the only thing a parent may assume
@@ -2710,13 +2718,54 @@ looking at, in routescope's repository.
 
 ## Rules for agents
 
-* Work on a branch named `claude/<short-topic>`. Never push to master.
-* One topic per pull request. Small diffs.
-* Run the full unit suite before opening a pull request. CI runs it again
-  on every supported Ruby, in `.github/workflows/ci.yml`, and the one check
-  a merge waits for is `ci`. It passes only when every matrix job passed.
-  Add a Ruby version to the matrix, not to the branch rules.
-* A pull request whose tested tree matches one that already passed, but
+The same rules hold in every protocol repository, word for word. What
+this repository adds follows them.
+
+- Work on a branch named `claude/<short-topic>`. Never push to master,
+  nor to a long `develop-` branch.
+- Do not stack a pull request on another one's branch.
+- One topic per pull request. Small diffs.
+- Run the full unit suite before opening a pull request. All tests
+  must pass.
+- New behaviour needs a test. A fix needs a test that failed before it.
+  **Check that the proof proved something:** break the code on
+  purpose and see the test fail. Commit before you break it.
+- Nothing is merged without the owner's explicit word.
+- Larger work starts with a design in `docs/design/<topic>.md`, here
+  or in routescope's, approved by the owner before any code.
+- Update a branch by rebasing on the branch its pull request goes
+  into, and pushing with `--force-with-lease`. Do not merge that
+  branch into it.
+- Cite the RFC section in a comment when you write wire format logic.
+  Open the RFC and check the section against its text. Never cite from
+  memory. The RFCs are in routescope's `specs/rfc/`, with their errata
+  in `specs/errata/`.
+- Measure rather than recall: counts, timings, what a router sends,
+  what tcpdump prints. If a command can print it, do not write it from
+  memory.
+- Work out what the code was built to do before concluding it is
+  wrong. Say "I do not know why this is like this" until you know.
+- Do not delete or weaken a test to make a change pass.
+- If you find a bug you are not fixing, list it in the pull request.
+- Edit this file with the `Edit` tool, one passage at a time. A script
+  that rewrote several passages at once corrupted bgp4r's (bgp4r
+  #188); a scripted edit must check its result, not only its match.
+- A plan that spans sessions goes in this file, under "Where the work
+  is going", as phases with their status.
+- Keep this file true in the pull request that makes it false.
+- Nothing about routescope's cloud plans goes in this repository: not
+  its documents, this file, branches, commits or pull requests. It is
+  public.
+- Write in plain, short sentences: code comments, documents, pull
+  requests.
+
+isis's own:
+
+- CI runs the unit suite again on every supported Ruby, in
+  `.github/workflows/ci.yml`, and the one check a merge waits for is
+  `ci`. It passes only when every matrix job passed. Add a Ruby version
+  to the matrix, not to the branch rules.
+- A pull request whose tested tree matches one that already passed, but
   for `CLAUDE.md` and `docs/design/`, does not run the tests again: a
   rebase that only resolves a conflict in this file, say. The `changes`
   job compares fingerprints (`.github/ci/fingerprint.sh`) and still
@@ -2724,22 +2773,15 @@ looking at, in routescope's repository.
   run. No code may read those two paths, and
   `test/unit/ci_fingerprint_test.rb` holds that. A push to master runs
   everything.
-* New behaviour needs a test. A fix needs a test that failed before it.
-* If you find a bug you are not fixing, say so in the pull request.
-* **Work out what the code was built to do before concluding it is wrong.**
-  A shape that looks odd is more often a decision whose reason was never
-  written down than a defect. Say "I do not know why this is like this"
-  rather than "this is wrong" until you have answered the first.
-* **A decision not to do something has to record the mechanism, not the
+- **A decision not to do something has to record the mechanism, not the
   verdict.** "Cannot be done readably" is a conclusion. What a later reader
   needs is the premise it came from and the bar it was measured against,
   because the conclusion is the half that turns out to be wrong.
-* **Measure rather than recall.** Counts, timings, what a router does, what
-  a registry says. If a command can print it, do not write it in prose. If
-  prose must carry it, say when it was measured.
-* Keep this file true in the pull request that makes it false. A stale entry
-  is worse than no entry, because it sends the next reader after work that
-  no longer exists.
+- A fact measured and written in prose says when it was measured.
+- A stale entry in this file is worse than no entry, because it sends
+  the next reader after work that no longer exists.
+- This file's plan is "Where to start", which is its "Where the work is
+  going".
 
 ## Sharing ospflab with other sessions
 
@@ -2749,18 +2791,21 @@ lab, stopping a gate halfway, editing a lab's files. The reasons are in
 routescope's `docs/design/shared-vm.md` (approved 2026-11-22).
 
 1. **An image tagged `:latest` is master.** `~/routescope/tools/vm-update.sh`
-   builds it from master; an image vm-update does not build (`vtep4r`
-   today) is built from its checkout in `~` on master. To run a branch or
+   builds it from master, `vtep4r` included. To run a branch or
    a commit, build it under its own tag, `NAME:SHORTSHA`, with
    `~/routescope/tools/vm-build REPO REF --for PURPOSE`, and remove it with
    `--rm` when its runs are done (routescope `docs/vm-build.md`). Never
    build `NAME:latest` from a branch.
 2. **The checkouts in `~` stay on main or master.** vm-update pulls them.
-   Branch work happens in worktrees, never in `~/REPO`.
+   Branch work happens in worktrees, never in `~/REPO`. Leave no change
+   or untracked file there: every image built from that checkout is then
+   marked edited, and a bundle's manifest says `+edited` (routescope #564).
 3. **Do not edit `~/labs`.** To run a lab on another image or with other
    files, `routescope-labs fork LAB NAME` copies it to `~/labs/local/NAME`
    under a lab name of its own, so its containers do not collide with the
-   original's. Edit the copy, and `routescope-labs retire NAME` when done.
+   original's. A compose lab's fork shares the one compose project, so it
+   starts only when no other compose lab runs. Edit the copy, and
+   `routescope-labs retire NAME` when done.
 4. **Take the VM's lock around what disturbs others**,
    `~/routescope/tools/vm-lock` (routescope `docs/vm-lock.md`):
    - `exclusive` to restart Docker or routescope, or to stop or redeploy
