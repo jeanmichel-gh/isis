@@ -396,8 +396,19 @@ module ISIS
         if preserved?
           assemble(@declared_li, @declared_pdu_length, body)
         else
-          assemble(fixed_length, fixed_length + body.bytesize, body)
+          assemble(computed("Length Indicator", fixed_length, 0xff),
+                   computed("PDU Length", fixed_length + body.bytesize, 0xffff), body)
         end
+      end
+
+      # A length this PDU works out must fit its field. One that does not
+      # would wrap through pack and send another PDU than the one built, so
+      # it raises, as Tlv#encode does past 255. A parsed length is replayed
+      # as it came; to send another, patch the octets.
+      def computed(name, value, max)
+        return value if value <= max
+
+        raise ArgumentError, "#{name} would be #{value}, past its field's #{max}"
       end
 
       def zero_digest

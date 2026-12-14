@@ -1371,6 +1371,14 @@ library's one rule about refusing covers both cases from the same side: it
 refuses when it cannot produce the octets, never when it disapproves of
 them.
 
+**Every length the library computes is checked against its field, and none
+wraps through `pack`.** A TLV's or a sub-TLV's length past 255 raises in
+`Tlv#encode`, a framed sub-TLV list's in `FramedList`, and a PDU's Length
+Indicator past 255 or PDU Length past 65535 in `Pdu::Layout`. A length
+read from the wire is replayed as it came, right or wrong, and is never
+checked. To send a computed length that lies, override `encode` on the
+one object or patch the octets, as the computed fields section says.
+
 **The builder encodes each child once, keeps the bytes, and measures them.
 It does not predict sizes with arithmetic.** Predicting contradicts the
 composition rule two sections up: if the only thing a parent may assume
