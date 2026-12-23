@@ -158,6 +158,7 @@ module ISIS
                                    minimum_interval: originator.minimum_interval,
                                    lsp_generation: originator.lsp_generation,
                                    buffer_size: originator.buffer_size, is_type: originator.is_type)
+      @database.add_generator(@pseudonode)
       originator.attach(self)
     end
 
@@ -224,9 +225,10 @@ module ISIS
     end
 
     # The originators whose LSPs this circuit may receive copies of: this
-    # system's own and, while it is DIS, the pseudonode's.
+    # system's own and the database's, the pseudonodes of its LANs among
+    # them, this one's too.
     def generators
-      [@originator, @pseudonode].compact + @database.generators
+      [@originator].compact + @database.generators
     end
 
     # What this circuit puts in its system's IS reachability: the

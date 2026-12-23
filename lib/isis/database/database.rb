@@ -126,8 +126,10 @@ module ISIS
       @generators = []
     end
 
-    # Originators of LSPs in this database other than a circuit's own: a
-    # simulator's simulated systems. Each answers generates?(lsp_id) and
+    # Originators of LSPs in this database other than the system's own
+    # LSP's: the pseudonode of each of its LAN circuits, and a simulator's
+    # simulated systems. A neighbour on any circuit may send a copy of one
+    # back, so every circuit asks them. Each answers generates?(lsp_id) and
     # receive_own(result, lsp), and the update process treats the LSPs it
     # generates as this system's own (RFC 1142 7.3.15.1 c and d, 7.3.16.1,
     # 7.3.16.4 c).
