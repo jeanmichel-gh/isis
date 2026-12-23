@@ -2073,8 +2073,9 @@ holds. Purges are in, RFC 1142 clause 7.3.16.4: with a scheduler the database
 expires an LSP whose lifetime runs out and removes a purge's header
 after ZeroAgeLifetime, or MaxAge for one this system starts; the update
 process handles received purges, purges on LSP confusion (7.3.16.2) and
-on an LSP with this system's ID that it does not generate (7.3.15.1 c);
-and a resigning DIS purges its pseudonode, a new one its predecessor's
+on an LSP with this system's ID that it does not generate (7.3.15.1 c),
+which every circuit asks of the database's generators, the pseudonodes
+of all its LANs among them; and a resigning DIS purges its pseudonode, a new one its predecessor's
 (7.2.3). A purge is the header alone with its checksum computed again,
 which is what FRR 8.4.4 sends, byte for byte
 (`test/fixtures/frr-8.4.4-l1-lsp-purge.hex`); with an area key it
