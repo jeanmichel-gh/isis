@@ -230,7 +230,7 @@ class SrFaultLab
     lines = ["segment-routing", "srv6", "locators", "locator MAIN",
              "prefix fc00:0:2::/48 block-len 32 node-len 16 func-bits 16", "exit", "exit", "exit", "exit",
              "router isis LAB", "segment-routing srv6", "locator MAIN"]
-    Open3.capture3("ip", "netns", "exec", ns("frr"), "vtysh", "-N", @prefix, "-c", "configure", *lines.flat_map { ["-c", _1] })
+    FrrVtysh.configure(["ip", "netns", "exec", ns("frr"), "vtysh", "-N", @prefix], lines)
   end
 
   def cleanup

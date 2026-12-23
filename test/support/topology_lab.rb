@@ -570,8 +570,9 @@ class TopologyLab
   end
 
   # Gives zebra +lines+ through vtysh once mgmtd and zebra answer on their
-  # vty sockets, again until the running configuration has link-params,
-  # or the first line when no interface has any.
+  # vty sockets, until FRR has taken every line and its running
+  # configuration has link-params, or the first line when no interface has
+  # any.
   def configure_zebra(name, lines)
     want = lines.include?("link-params") ? "link-params" : lines.first
     socks = %w[mgmtd zebra].map { "#{@run}/#{_1}.vty" }
@@ -579,8 +580,7 @@ class TopologyLab
 
     said = nil
     ok = wait_for(30) do
-      said = Open3.capture3("ip", "netns", "exec", ns(name), "vtysh", "-N", @prefix, "-c", "configure",
-                            *lines.flat_map { ["-c", _1] }).first(2)
+      said = FrrVtysh.configure(["ip", "netns", "exec", ns(name), "vtysh", "-N", @prefix], lines)
       sleep 1
       vtysh("show running-config").include?(want)
     end

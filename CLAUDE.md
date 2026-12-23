@@ -2640,6 +2640,14 @@ on FRR 8.4.4 and 10.5.1, the fourth on an Ubuntu VM with FRR 10.5.1:
   profile instead: `FrrLab.available?` refuses with that command in the
   message. With the profile unloaded, all five tests pass on 10.5.1.
 
+**FRR can refuse a line and `vtysh` still exit 0.** 10.5.1's mgmtd says
+`% could not lock running DS` when something else holds its running
+configuration, and vtysh goes on with the next line. The labs did not
+read the answer, so `frr_flex_algo_test` failed in CI on 2026-12-21 and
+12-23, and here in 4 runs of 48. Give a running FRR its lines through
+`FrrVtysh.configure` (`test/support/frr_vtysh.rb`), which repeats them
+until none is refused.
+
 When a daemon will not start, the harness raises with the daemon's own
 output, which is where these messages appear. With `ISIS_FRR=1` set, a lab
 that cannot run fails the tests rather than skipping them, because a skip
