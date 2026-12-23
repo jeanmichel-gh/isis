@@ -7,6 +7,7 @@ require "fileutils"
 require "tmpdir"
 require "open3"
 require "rbconfig"
+require_relative "frr_vtysh"
 
 # FRR's isisd in one network namespace and isis4r in another, joined by a
 # veth pair. After ospfv2's test/support/frr_lab.rb, with isisd in place of
@@ -404,12 +405,9 @@ class FrrLab
     { @name => FRR_ID, @name2 => FRR2_ID, @isis4r_hostname => ISIS4R_ID }.fetch(host, host)
   end
 
-  # Configuration lines for FRR's running daemon, under "configure".
-  def vtysh_config(*lines)
-    args = ["vtysh", "-N", @name, "-c", "configure"] + lines.flat_map { |l| ["-c", l] }
-    out, = Open3.capture3(*args)
-    out
-  end
+  # Configuration lines for FRR's running daemon, under "configure", given
+  # until FRR has taken them all.
+  def vtysh_config(*lines) = FrrVtysh.configure(["vtysh", "-N", @name], lines)
 
   def frr_json(cmd)
     JSON.parse(vtysh("#{cmd} json"))
