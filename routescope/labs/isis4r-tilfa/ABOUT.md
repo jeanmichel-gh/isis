@@ -5,7 +5,7 @@ role: interop
 ---
 # isis4r TI-LFA, tested against FRR
 
-isis's lab for testing TI-LFA (RFC 9855) on real routers. Six isis4r routers and one FRR in a ring, with a chord from r2 to r5, and an isis4r-sim, s1, behind r3. Its scenarios check; they do not teach. routescope's `ti-lfa` lab teaches TI-LFA with pauses, on RFC 9855's Figure 1.
+isis's lab for testing TI-LFA (RFC 9855) on real routers. Six isis4r routers and one FRR in a ring, with a chord from r2 to r5, and an isis4r-sim, s1, behind r3. Its scenarios check; they do not teach.
 
 This is the interop and testing lab. Every router but f1 runs isis4r; f1 is FRR 10.7.1, there to compare its repairs with isis4r's and to carry isis4r's repair through a router of another make.
 
