@@ -5,6 +5,7 @@ description: >-
   and r1's traffic to r3 moves to the direct link. Then the same again
   right after the link came back, while r1's LSP that said so is
   recent: the backoff holds the next change 1 s or a few, not 30.
+capture: [r1]
 timeout: 240
 steps:
   - expect: { isis_adjacencies: { node: r1, up: 2 } }

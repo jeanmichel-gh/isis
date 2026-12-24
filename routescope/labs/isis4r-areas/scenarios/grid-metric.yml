@@ -3,6 +3,7 @@ description: >
   s1's link into its grid, s1--r1c1, goes from 10 to 100. b1 reaches the
   grid at 90 more, puts the new metrics in its Level 2 LSP, and b2 follows:
   area 1's r3c3 goes from 70 to 160. Then the metric goes back to 10.
+capture: [s1]
 timeout: 120
 
 steps:

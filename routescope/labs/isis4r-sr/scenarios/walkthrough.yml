@@ -7,6 +7,7 @@ description: >
   kernel. A ping crosses on those labels. Then r1's link to r2 goes down
   and comes back. Each pause says which pane and node to open; its
   commands are for the node's Shell or vtysh. Press Resume to go on.
+capture: [r2]
 timeout: 600
 
 steps:

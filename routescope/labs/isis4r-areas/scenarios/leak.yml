@@ -5,7 +5,7 @@ description: >
   routes and prefers them to its default. b1 does not put them back into
   Level 2: c0 still reaches area 3 through b3. Then the leak is cleared.
   Needs routescope's isis: step.
-capture: [b1]
+capture: [r1]
 timeout: 150
 
 steps:

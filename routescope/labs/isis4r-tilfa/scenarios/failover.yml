@@ -10,6 +10,7 @@ description: >
   (packet_prefix_sid): a label route has no backup in the kernel, so
   it waits for isisd (routescope docs/design/ti-lfa.md, step 2c). Then
   the link comes back.
+capture: [r1, f1]
 timeout: 300
 
 steps:

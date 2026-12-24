@@ -6,6 +6,7 @@ description: >
   SRGB. r1's link to r2 fails: r1 withdraws every label through it, and
   f1 loses the ping. When the link comes back, the labels and the ping
   come back.
+capture: [r2]
 timeout: 180
 
 steps:

@@ -9,6 +9,7 @@ description: >
   across the failure: r1 sends the requests over f1's End.X to r6 and
   on to r4's End.DT6, r2 sends the replies to r6's End.DT6. A flow
   counts what the failure loses. Then the link comes back.
+capture: [r1, f1]
 timeout: 300
 
 steps:

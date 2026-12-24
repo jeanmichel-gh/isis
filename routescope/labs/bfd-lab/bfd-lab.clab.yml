@@ -33,7 +33,7 @@ topology:
     # isisd opens its interfaces when it starts, so each waits for
     # containerlab to wire the last one, and has its addresses first.
     r1:
-      labels: { graph-level: 1, routescope.protocols: isis }
+      labels: { graph-level: 1, routescope.protocols: isis, routescope.capture-protocol: "isis,bfd" }
       binds: [r1:/etc/isis4r]
       entrypoint: sh
       cmd: >-
