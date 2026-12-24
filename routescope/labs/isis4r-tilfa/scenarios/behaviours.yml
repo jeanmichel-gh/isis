@@ -8,6 +8,7 @@ description: >
   gone, so the two-way check drops t1 (RFC 1142 7.2.8.2). srgb_change:
   s1's SRGB moves by 100000, so r3's label toward t1 moves into the new
   block, and back when the behaviour stops (RFC 8660 2.4).
+capture: [s1]
 timeout: 400
 
 steps:

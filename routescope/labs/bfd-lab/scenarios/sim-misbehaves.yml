@@ -2,6 +2,7 @@ name: s1 misbehaves, r2 answers
 description: >-
   bfd4r-sim on s1 runs behaviours and a fault against r2's session to
   it (bfd4r docs/sim.md). Each step says the state RFC 5880 asks of r2.
+capture: [s1]
 timeout: 120
 steps:
   # A fresh peer session first, whatever an earlier run left.

@@ -6,6 +6,7 @@ description: >
   the attached bit and the default route it gives, a backbone link down,
   then a border cut off from Level 2. Each pause says which pane and node
   to open; its commands are for the node's Shell. Press Resume to go on.
+capture: [b1]
 timeout: 600
 
 steps:

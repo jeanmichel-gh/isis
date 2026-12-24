@@ -5,6 +5,7 @@ description: >-
   waits out its 30 s hold time before it drops the adjacency. Then
   both routers let go of their sessions, and when the adjacency comes
   back they ask for new ones, which come Up.
+capture: [r1]
 timeout: 240
 steps:
   - expect: { isis_adjacencies: { node: r1, up: 2 } }

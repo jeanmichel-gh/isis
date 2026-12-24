@@ -7,6 +7,7 @@ description: >
   AdminDown, it waits out IS-IS's 30 s hold time. Then bfd4r-sim on s1 goes silent, and
   r2 declares its session Down. Each pause says which pane and node to
   open; its commands are for the node's Shell. Press Resume to go on.
+capture: [r1, s1]
 timeout: 600
 
 steps:

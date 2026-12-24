@@ -6,6 +6,7 @@ description: >
   is 20, still nearer. But s3 is a simulator: it installs no routes and
   forwards nothing, so a route through it carries no traffic. Then all
   comes back.
+capture: [r3]
 timeout: 150
 
 steps:
