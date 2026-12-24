@@ -1,7 +1,7 @@
 ---
 title: isis4r flex-algo, tested against FRR
 tags: [isis, sr, mpls]
-role: interop
+role: test
 ---
 # isis4r flex-algo, tested against FRR
 

@@ -1,7 +1,7 @@
 ---
 title: isis4r between two FRR routers
 tags: [isis]
-role: interop
+role: test
 ---
 # isis4r between two FRR routers
 
