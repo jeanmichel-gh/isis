@@ -3,6 +3,9 @@
 Status: approved 2026-11-12, with one Level 1 router per area added (the
 open question at the end, answered yes). Built in #69. The leak and
 summaries scenarios went into a separate lab, isis4r-areas-core (#72).
+Since 2026-12-24 the two are one, `isis4r-areas`, on isis4r-areas-core's
+topology (routescope `docs/design/lab-consolidation.md`). What follows is
+the first lab, whose borders met in a ring.
 
 ## The problem
 

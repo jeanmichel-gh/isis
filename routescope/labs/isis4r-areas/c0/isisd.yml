@@ -1,5 +1,5 @@
 # c0, the backbone: Level 2 only, in its own area 49.0000. See
-# ../isis4r-areas-core.clab.yml.
+# ../isis4r-areas.clab.yml.
 #
 # It has no Level 1 at all: no Level 1 LSP, no Level 1 adjacency. Its
 # area is "another area" for every border, so a border that reaches only
@@ -13,6 +13,7 @@ areas: [49.0000]
 level: 2
 metric_style: wide
 forwarding: true
+source: 10.255.0.100          # sent from the loopback, so a ping comes back (docs/isisd.md)
 minimum_lsp_interval: 1
 prefixes:
   - { prefix: 10.255.0.100/32, metric: 0 }

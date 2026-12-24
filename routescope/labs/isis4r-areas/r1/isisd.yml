@@ -1,17 +1,15 @@
 # r1, a Level 1 router in area 49.0001, beside s1's grid. See
 # ../isis4r-areas.clab.yml.
 #
-# It knows only its own area. Everything else it reaches by the default
-# route its Level 1 decision adds toward b1, the attached Level 2 system
-# (RFC 1142 section 7.2.12). When b1 is cut off from Level 2, b1 clears
-# its attached bit (section 7.2.9.2), and the default route goes.
+# It knows only its own area, and reaches the rest by the default route
+# toward the nearest attached system (RFC 1142 section 7.2.9.1).
 system_id: 0000.0000.0021
 hostname: r1
 areas: [49.0001]
 level: 1
 metric_style: wide
 forwarding: true
-source: 10.255.0.21            # sent from the loopback, so a ping comes back (docs/isisd.md)
+source: 10.255.0.21           # sent from the loopback, so a ping comes back (docs/isisd.md)
 minimum_lsp_interval: 1
 prefixes:
   - { prefix: 10.255.0.21/32, metric: 0 }
