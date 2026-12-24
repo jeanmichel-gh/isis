@@ -1,7 +1,7 @@
 ---
 title: isis4r and FRR with BFD
 tags: [isis, bfd]
-role: interop
+role: test
 ---
 # isis4r and FRR with BFD
 
