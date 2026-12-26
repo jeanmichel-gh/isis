@@ -1,0 +1,98 @@
+# A guide: you do it, a step at a time, in routescope's Guides pane
+# (routescope docs/guides.md). It takes a real link down, c0:eth3 to
+# b3:eth1, which Restore area does not bring back: the last step does.
+name: Trusting the wrong neighbor
+description: >-
+  r3 has a default route, and still cannot reach anything. Why? A router in
+  area 3 will make a claim that r3 cannot check.
+
+start:
+  - name: r3's default route is to b3, at 10
+    expect: { isis_route: { node: r3, prefix: 0.0.0.0/0, metric: 10 } }
+  - name: b3 has the attached bit
+    expect: { isis_lsp: { node: r3, level: 1, lsp_id: b3.00-00, att: true } }
+
+steps:
+  - say: Find 0.0.0.0/0 in r3's IS-IS routes.
+    ask: Nobody announces a default route in this lab. Where is it from?
+    open: { pane: table, node: r3, table: isis_routes, filter: 0.0.0.0/0 }
+    check:
+      - name: r3 sends the rest to b3, at 10
+        expect: { isis_route: { node: r3, prefix: 0.0.0.0/0, metric: 10 } }
+    why: >-
+      b3 is in Level 2 and reaches other areas, so it sets the attached bit.
+      A Level 1 router sends what it does not know to the nearest router
+      with the bit (RFC 1142 7.2.9.1).
+
+  - say: >-
+      In s3's Simulated area, click r3c3 and turn Attached on. It is a
+      Level 1 router at the far corner of a grid, with no way out.
+    ask: Which of the two will r3 follow?
+    fill: { node: s3, action: router.attached, router: r3c3, on: true }
+    open: { pane: table, node: r3, table: isis_routes, filter: 0.0.0.0/0 }
+    check:
+      - name: r3 sees the bit in r3c3's LSP
+        expect: { isis_lsp: { node: r3, level: 1, lsp_id: r3c3.00-00, att: true } }
+      - name: r3's default is still at 10, to b3
+        expect: { isis_route: { node: r3, prefix: 0.0.0.0/0, metric: 10 } }
+    why: r3c3 claims it too, but it is at 60. The nearest wins, and nothing changes.
+
+  - say: >-
+      Turn it off again. Then, on the map, take the link from c0 to b3 down:
+      b3's only way to the other areas. Then paste the ping in r3's
+      terminal: it is for r1's loopback, in area 1.
+    ask: b3 is still up, and still next to r3. Does r3 keep its default?
+    fill: { node: s3, action: router.attached, router: r3c3, on: false }
+    link: { end: 'c0:eth3', state: down }
+    shell: { node: r3, run: ping -c 3 -W 1 10.255.0.21 }
+    open: { pane: table, node: r3, table: isis_routes, filter: 0.0.0.0/0 }
+    check:
+      - name: b3 has cleared its attached bit
+        expect: { isis_lsp: { node: r3, level: 1, lsp_id: b3.00-00, att: false } }
+      - name: r3 has no default route
+        expect: { isis_route: { node: r3, prefix: 0.0.0.0/0, present: false } }
+    why: >-
+      b3 reaches no other area any more, and says so. r3 has no route, and
+      ping says it at once: "Network is unreachable". That is the honest
+      answer.
+
+  - say: Turn r3c3's Attached on again.
+    ask: What does r3 do with a claim when there is no better one?
+    fill: { node: s3, action: router.attached, router: r3c3, on: true }
+    open: { pane: table, node: r3, table: isis_routes, filter: 0.0.0.0/0 }
+    check:
+      - name: r3 has a default again, at 60, through s3
+        expect: { isis_route: { node: r3, prefix: 0.0.0.0/0, metric: 60 } }
+    why: r3 believes the bit. It has no way to check it.
+
+  - say: >-
+      Paste the same ping in r3's terminal. The guide does not read the
+      answer: you do.
+    ask: r3 has a route for it. Will r1 answer?
+    shell: { node: r3, run: ping -c 3 -W 1 10.255.0.21 }
+    check:
+      - name: r3 still has its default, at 60
+        expect: { isis_route: { node: r3, prefix: 0.0.0.0/0, metric: 60 } }
+    why: >-
+      No answer, and no error. The packets go to a router that leads
+      nowhere. With no route, ping said so at once: a wrong route is worse
+      than none.
+
+  - say: >-
+      Turn r3c3's Attached off, and bring the link up again on the map. Then
+      paste the ping once more.
+    ask: How long until r1 answers?
+    fill: { node: s3, action: router.attached, router: r3c3, on: false }
+    link: { end: 'c0:eth3', state: up }
+    shell: { node: r3, run: ping -c 3 -W 1 10.255.0.21 }
+    open: { pane: table, node: r3, table: isis_routes, filter: 0.0.0.0/0 }
+    check:
+      - name: r3's default is to b3 again, at 10
+        within: 30
+        expect: { isis_route: { node: r3, prefix: 0.0.0.0/0, metric: 10 } }
+      - name: b3 reaches area 1 again, 10.255.0.21/32
+        within: 30
+        expect: { isis_route: { node: b3, prefix: 10.255.0.21/32, present: true } }
+    why: >-
+      A route in the table is a neighbor's claim. This one is true again,
+      and r1 answers. The lab is as you found it.
