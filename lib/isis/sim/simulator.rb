@@ -101,7 +101,8 @@ module ISIS
         "prefixes.withdraw" => :prefixes_withdraw, "prefixes.advertise" => :prefixes_advertise,
         "refresh" => :refresh, "flush" => :flush, "restore" => :restore, "aging" => :aging=,
         "neighbor.stop" => :neighbor_stop, "neighbor.start" => :neighbor_start,
-        "locator.withdraw" => :locator_withdraw, "locator.advertise" => :locator_advertise
+        "locator.withdraw" => :locator_withdraw, "locator.advertise" => :locator_advertise,
+        "reset" => :reset
       }.freeze
 
       # A simulated system's flex-algo, as Originator asks it: the
@@ -129,6 +130,10 @@ module ISIS
       # Router's.
       def initialize(topology, clock:, scheduler:, log:, host:)
         @topology = topology
+        # What the actions change, as the file has it, for #changes.
+        # A link by itself, not its name, which two links side by side share.
+        @file = { links: topology.links.each_with_object({}.compare_by_identity) { |l, h| h[l] = { state: l.up? ? :up : :down, metric: l.metric } },
+                  systems: topology.systems.to_h { |s| [s.name, { overload: s.overload ? true : false, attached: s.attached ? true : false }] } }
         @clock = clock
         @scheduler = scheduler
         @log = log
@@ -136,7 +141,7 @@ module ISIS
         @generating = false
         @aging = true
         @withdrawn = Hash.new { |h, k| h[k] = [] }
-        @flaps = []
+        @flaps = Hash.new { |h, k| h[k] = [] } # link name => its flap's timers
         @faults = []
         @sent = []
         @behaviour = nil
@@ -168,8 +173,7 @@ module ISIS
       end
 
       def stop
-        @flaps.each(&:cancel)
-        @flaps.clear
+        stop_flaps
         @behaviour&.fetch(:timers)&.each(&:cancel)
         each_simulated(&:stop)
         @router.stop
@@ -213,7 +217,10 @@ module ISIS
 
         event(:link, "#{l.name} flapping #{count} times every #{interval} s")
         (0...(count * 2)).each do |i|
-          @flaps << @scheduler.after(i * interval) { set_link(l, i.even? ? :down : :up) }
+          @flaps[l.name] << @scheduler.after(i * interval) do
+            set_link(l, i.even? ? :down : :up)
+            @flaps.delete(l.name) if @flaps[l.name].none? { |t| !t.cancelled? && t.due > @scheduler.now }
+          end
         end
         l
       end
@@ -613,6 +620,70 @@ module ISIS
       def neighbor_stop(circuit: nil) = each_interface(circuit) { |c| c.stop }.tap { event(:neighbor, "hellos stopped on #{circuit || 'every interface'}") }
       def neighbor_start(circuit: nil) = each_interface(circuit) { |c| c.start unless c.hellos? }.tap { event(:neighbor, "hellos started on #{circuit || 'every interface'}") }
 
+      # What is not as the topology file says, whoever changed it: one row
+      # each, { kind:, name:, from:, to:, text: }, in the order of the file
+      # (routescope docs/design/injectors-and-simulators.md). The links of a
+      # stale system go unsaid: they are the behaviour's.
+      def changes
+        rows = []
+        add = ->(kind, name, text, from = nil, to = nil) { rows << { kind: kind, name: name, from: from, to: to, text: text }.compact }
+        if @behaviour
+          on = @behaviour[:params].slice(:router, :link, :circuit).values.compact
+          add.call(:behaviour, @behaviour[:name].to_s, "behaviour #{[@behaviour[:name], *on].join(' ')} running")
+        end
+        @topology.links.each do |l|
+          file = @file[:links][l]
+          add.call(:flap, l.name, "#{l.name} flapping") if @flaps.key?(l.name)
+          state = l.up? ? :up : :down
+          add.call(:link, l.name, "#{l.name} #{state}", file[:state], state) if state != file[:state] && !stale?(l.from) && !stale?(l.to)
+          add.call(:metric, l.name, "#{l.name} metric #{file[:metric]} to #{l.metric}", file[:metric], l.metric) if l.metric != file[:metric]
+        end
+        @topology.systems.each { |s| system_changes(s, add) }
+        faulty = faulted
+        add.call(:fault, "faults", "faults in #{faulty.join(', ')}") if faulty.any?
+        add.call(:flush, "every LSP", "every simulated LSP purged") if !@generating && @aging
+        add.call(:aging, "aging", "aging off", true, false) unless @aging
+        quiet = @behaviour&.fetch(:name) == :flap ? [] : quiet_interfaces
+        add.call(:neighbor, "neighbor", "hellos stopped on #{quiet.join(', ')}") if quiet.any?
+        rows
+      end
+
+      # Puts the area back as its file says: undoes every row of #changes,
+      # whoever made it, and answers them as { undone: }. Each system's LSPs
+      # are generated once for all of it.
+      def reset
+        undone = changes
+        return { undone: [] } if undone.empty?
+
+        stop_flaps
+        behave_stop
+        faulted.each { |n| @originators[n].each_value { |o| o.inject([], "simulator: reset") } }
+        touched = @topology.links.select do |l|
+          file = @file[:links][l]
+          next if l.metric == file[:metric] && l.up? == (file[:state] == :up)
+
+          l.metric = file[:metric]
+          l.state = file[:state]
+        end
+        @topology.systems.each do |s|
+          file = @file[:systems][s.name]
+          router_overload(s.name, file[:overload]) if (s.overload ? true : false) != file[:overload]
+          router_attached(s.name, file[:attached]) if (s.attached ? true : false) != file[:attached]
+          @withdrawn[s.name].dup.each { |g| prefixes_advertise(s.name, g) }
+          locator_advertise(s.name) if locator_withdrawn?(s.name)
+        end
+        if @generating
+          names = touched.flat_map { |l| [l.from, l.to] }.uniq
+          changed(names, "reset: #{touched.map(&:name).join(', ')} as the file has them") if names.any?
+        else
+          start_simulated("reset")
+          @originators[@topology.simulator.name].each_value { |o| o.changed("simulator: reset") }
+        end
+        neighbor_start if quiet_interfaces.any?
+        event(:reset, "reset to the topology file: #{undone.map { |r| r[:text] }.join('; ')}")
+        { undone: undone }
+      end
+
       # What the API's sim.state shows.
       def state
         { generating: @generating, aging: @aging, lsp_lifetime: @topology.lsp_lifetime,
@@ -622,6 +693,7 @@ module ISIS
           behaviour: behaviour, stale: @stale.dup,
           systems: @topology.all_systems.map { |s| system_state(s) },
           links: @topology.links.each_with_index.map { |l, i| link_state(l).merge(number: i + 1) },
+          changes: changes,
           warnings: @topology.warnings }
       end
 
@@ -711,6 +783,33 @@ module ISIS
       end
 
       private
+
+      def stop_flaps
+        @flaps.each_value { |timers| timers.each(&:cancel) }
+        @flaps.clear
+      end
+
+      # The systems with a fault's TLVs in their LSPs now, but not what a
+      # behaviour injected, which behave_stop takes out.
+      def faulted
+        mine = @behaviour && %i[srgb_change locator_shared].include?(@behaviour[:name]) ? @behaviour[:params].values_at(:router, :other).compact.map(&:to_s) : []
+        @originators.select { |_, os| os.each_value.any? { |o| o.injected&.any? } }.keys - mine
+      end
+
+      def quiet_interfaces = @router.interfaces.reject { |i| i.each_circuit.any?(&:hellos?) }.map(&:name)
+
+      # One system's rows of #changes.
+      def system_changes(sys, add)
+        file = @file[:systems][sys.name]
+        { overload: "overload", attached: "attached bit" }.each do |flag, word|
+          now = sys[flag] ? true : false
+          add.call(flag, sys.name, "#{sys.name} #{word} #{now ? 'on' : 'off'}", file[flag], now) if now != file[flag]
+        end
+        @withdrawn[sys.name].each { |g| add.call(:route, "#{sys.name} #{g}", "#{sys.name} #{g} withdrawn") }
+        return if !locator_withdrawn?(sys.name) || @behaviour&.fetch(:name) == :locator_flap
+
+        add.call(:locator, sys.name, "#{sys.name} locator withdrawn")
+      end
 
       def build_originators(sys)
         sr = segment_routing(sys)

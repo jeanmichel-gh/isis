@@ -102,7 +102,8 @@ module ISIS
         "prefixes.withdraw" => %w[router prefix], "prefixes.advertise" => %w[router prefix],
         "refresh" => [], "flush" => [], "restore" => [], "aging" => %w[on],
         "neighbor.stop" => %w[circuit], "neighbor.start" => %w[circuit],
-        "locator.withdraw" => %w[router], "locator.advertise" => %w[router]
+        "locator.withdraw" => %w[router], "locator.advertise" => %w[router],
+        "reset" => []
       }.freeze
 
       SIM_METHODS = {
@@ -118,7 +119,7 @@ module ISIS
       end).freeze
 
       # Calls the simulator's method for +action+ with +p+, and answers the
-      # simulator's state after it.
+      # simulator's state after it; a reset answers what it undid too.
       def self.sim_action(sim, action, p)
         method = Sim::Simulator::ACTIONS.fetch(action)
         need = ->(k) { p.fetch(k) { raise ArgumentError, "sim.#{action} needs #{k}" } }
@@ -132,6 +133,7 @@ module ISIS
         when "aging" then sim.aging = need.call("on") == true
         when /\Aneighbor\./ then sim.public_send(method, circuit: p["circuit"])
         when /\Alocator\./ then sim.public_send(method, need.call("router"))
+        when "reset" then return { action: action, state: sim.state.slice(:generating, :aging) }.merge(sim.reset)
         else sim.public_send(method)
         end
         { action: action, state: sim.state.slice(:generating, :aging) }

@@ -273,6 +273,7 @@ by its number from 1.
 | `neighbor.start` | they start again |
 | `locator.withdraw` | a simulated system's locator leaves its LSPs: TLV 27, the locator in TLV 236, its End.X SIDs and TLV 242's SRv6 sub-TLVs |
 | `locator.advertise` | they come back |
+| `reset` | the area as its topology file says: links, metrics, overload and attached bits, withdrawn prefixes and locators, a flush, aging, hellos, faults and a behaviour, whoever changed them |
 
 ## API
 
@@ -301,12 +302,16 @@ error naming the parameter or value at fault.
 | `sim.neighbor.start` | `circuit` |
 | `sim.locator.withdraw` | `router` |
 | `sim.locator.advertise` | `router` |
+| `sim.reset` | |
 
 `sim.state` gives the counts, the metric style and the largest link
 metric it carries, each of the simulator's interfaces with whether it is
 sending hellos, every system with its levels, flags, prefix counts, prefix
 groups by their first prefix, withdrawn groups and LSP Numbers, and every
-link with its number, state, metric and levels. `sim.graph` gives nodes and links for a map.
+link with its number, state, metric and levels. Its `changes` lists what is
+not as the topology file says, one row each with a `text`, such as
+`r1c1--r1c2 metric 10 to 100`. `sim.reset` undoes them all, and answers the
+list as `undone`. `sim.graph` gives nodes and links for a map.
 
 ## The HTTP API
 
