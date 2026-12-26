@@ -77,6 +77,15 @@ class TestDaemonSimApi < Minitest::Test
     assert_equal({ generating: true, aging: true }, result("sim.aging", "on" => true)[:state])
   end
 
+  def test_reset
+    assert_equal [], result("sim.state")[:changes]
+    result("sim.link.metric", "link" => "r1c1--r1c2", "metric" => 40)
+    rows = result("sim.state")[:changes]
+    assert_equal ["r1c1--r1c2 metric 10 to 40"], rows.map { _1[:text] }
+    assert_equal({ action: "reset", state: { generating: true, aging: true }, undone: rows }, result("sim.reset"))
+    assert_equal [], result("sim.state")[:changes]
+  end
+
   def test_neighbor_actions
     result("sim.neighbor.stop", "circuit" => "a")
     result("sim.neighbor.start")

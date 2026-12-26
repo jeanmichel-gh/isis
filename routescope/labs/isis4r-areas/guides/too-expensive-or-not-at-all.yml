@@ -1,0 +1,85 @@
+# A guide: you do it, a step at a time, in routescope's Guides pane
+# (routescope docs/guides.md). r1c1 is the only way into s1's grid.
+name: Too expensive, or not at all
+description: >-
+  How do you take a router out of service without cutting it off? Try a
+  high metric, then the overload bit, on a router of area 1.
+
+start:
+  - name: b1 reaches the grid's far corner, 10.201.0.9/32, at 60
+    expect: { isis_route: { node: b1, prefix: 10.201.0.9/32, metric: 60 } }
+  - name: b2, in area 2, reaches it at 70
+    expect: { isis_route: { node: b2, prefix: 10.201.0.9/32, metric: 70 } }
+
+steps:
+  - say: >-
+      Open s1's Simulated area. r1c1 is the only way in, and r3c3 is the far
+      corner, 10.201.0.9/32. Then find it in the routes of b1 and of b2.
+    ask: b2 is in another area. How does it know the way?
+    open:
+      - { pane: area, node: s1 }
+      - { pane: table, node: b1, table: isis_routes, filter: 10.201.0.9/32 }
+      - { pane: table, node: b2, table: isis_routes, filter: 10.201.0.9/32 }
+    check:
+      - name: b1 has it at Level 1, at 60
+        expect: { isis_route: { node: b1, prefix: 10.201.0.9/32, level: 1, metric: 60 } }
+      - name: b2 has it at Level 2, at 70
+        expect: { isis_route: { node: b2, prefix: 10.201.0.9/32, level: 2, metric: 70 } }
+    why: b1 is in both levels. It carries what its area can reach into Level 2.
+
+  - say: Set the metric of the link s1--r1c1 from 10 to 100.
+    ask: Will traffic to the grid stop, or find another way?
+    fill: { node: s1, action: link.metric, link: s1--r1c1, metric: 100 }
+    open: { pane: table, node: b1, table: isis_routes, filter: 10.201.0.9/32 }
+    check:
+      - name: b1 still has it, at 150
+        expect: { isis_route: { node: b1, prefix: 10.201.0.9/32, metric: 150 } }
+      - name: b2 has it at 160
+        expect: { isis_route: { node: b2, prefix: 10.201.0.9/32, metric: 160 } }
+    why: >-
+      It costs 90 more, and there is no other way, so it is still used. A
+      metric discourages; it never forbids.
+
+  - say: Put it back to 10.
+    fill: { node: s1, action: link.metric, link: s1--r1c1, metric: 10 }
+    check:
+      - name: b1 is back at 60
+        expect: { isis_route: { node: b1, prefix: 10.201.0.9/32, metric: 60 } }
+      - name: b2 is back at 70
+        expect: { isis_route: { node: b2, prefix: 10.201.0.9/32, metric: 70 } }
+
+  - say: Click r1c1, and turn its Overload on.
+    ask: Which routes go? The whole grid's, r1c1's own, or both?
+    fill: { node: s1, action: router.overload, router: r1c1, on: true }
+    open: { pane: table, node: b1, table: isis_routes, filter: 10.201.0 }
+    check:
+      - name: b1 has lost the far corner
+        expect: { isis_route: { node: b1, prefix: 10.201.0.9/32, present: false } }
+      - name: so has b2
+        expect: { isis_route: { node: b2, prefix: 10.201.0.9/32, present: false } }
+    why: >-
+      The overload bit says "do not go through me" (RFC 1142 7.2.8.1). The
+      rest of the grid is behind r1c1, so there is no way left.
+
+  - say: Now look for r1c1's own loopback, 10.201.0.1/32, in b1's routes.
+    ask: Did it go too?
+    open: { pane: table, node: b1, table: isis_routes, filter: 10.201.0.1/32 }
+    check:
+      - name: b1 still reaches r1c1 itself, at 20
+        expect: { isis_route: { node: b1, prefix: 10.201.0.1/32, metric: 20 } }
+    why: >-
+      You may still go to it, only not through it. On a real router, an
+      operator could still log in and work on it. This one is simulated, and
+      has nothing to log in to.
+
+  - say: Turn its Overload off.
+    fill: { node: s1, action: router.overload, router: r1c1, on: false }
+    open: { pane: table, node: b1, table: isis_routes, filter: 10.201.0 }
+    check:
+      - name: b1 has the far corner again, at 60
+        expect: { isis_route: { node: b1, prefix: 10.201.0.9/32, metric: 60 } }
+      - name: b2 has it at 70
+        expect: { isis_route: { node: b2, prefix: 10.201.0.9/32, metric: 70 } }
+    why: >-
+      Use a high metric where another path exists, and overload for
+      maintenance. The lab is as you found it.
