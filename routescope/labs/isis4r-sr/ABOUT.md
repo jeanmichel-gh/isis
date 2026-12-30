@@ -85,8 +85,10 @@ A teaching walkthrough, in two parts. The first needs only to look at the runnin
 
 ### Looking at the running lab
 
+To read a router's tables, click it on the map, press **Inspect**, then **All tables**.
+
 1. **The Map.** A line, f1, r1, r2, f2, and s1 off r2 with its simulated area: a 3x3 grid of systems that s1 sends LSPs for.
-2. **The Nodes pane.** Each card gives its router's SRGB after `SR`: 16000-23999 on f1 and f2, 17000-24999 on r1, 18000-25999 on r2, 19000-26999 on s1. The blocks differ on purpose: a label taken from the wrong block would show.
+2. **The map's SR boxes.** Set **Map boxes** to **Segment routing**. Each router's box gives its SID and its SRGB: 16000-23999 on f1 and f2, 17000-24999 on r1, 18000-25999 on r2, 19000-26999 on s1. The blocks differ on purpose: a label taken from the wrong block would show.
 3. **Inspect r1, SR nodes.** 14 routers: the five real ones and the nine of the grid, r3c3 with its own block, 21000-28999. IS-IS carries each router's SRGB and Node-SID in its LSP, so every router learns all of them. The Node-SID column reads `4 (17004)` for f2: index 4, and r1's label for it, r1's SRGB start plus 4. Inspect f1: FRR lists the same 14, with its own labels, `4 (16004)`.
 4. **r1's MPLS labels.** 17004, for 10.255.0.4/32, is a Swap to 18004 toward 10.0.23.2, r2. The label comes in from r1's block and goes out in r2's, the next hop's (RFC 8660 section 2.10.1). 17001 and 17003 are Pop (PHP): the next hop owns the SID, so r1 pops the label before it. There is no 17002: nobody sends r1 its own label. 15000 and 15001 are Adj-SIDs, one per neighbor, from the SRLB. The Kernel column reads Installed: each entry is in r1's kernel label table.
 5. **Inspect r2, MPLS labels.** 18004 is Pop (PHP) toward f2, and 18101, the grid's r1c1, is a Swap to 19101 toward s1, in s1's block.

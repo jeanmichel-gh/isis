@@ -91,15 +91,17 @@ A teaching walkthrough, in two parts. The first needs only to look at a running 
 
 ### Looking at the running lab
 
+To read a router's tables, click it on the map, press **Inspect**, then **All tables**.
+
 1. **The Map.** Ten routers. Each border, `bN`, is in a triangle with its `rN` and `sN`. All three borders meet at `c0`, and b1 and b2 also have a link of their own. The cloud beside each `sN` is its simulated area: nine systems it sends LSPs for, which you never see as routers.
-2. **The Nodes pane, b1's card.** Four neighbors: c0 on eth1 and b2 on eth2 at L2, s1 on eth3 and r1 on eth4 at L1. r1's card has two, b1 and s1, both at L1. A border is Level 1-2, but b1 and b2 are in different areas, and Level 1 needs an area in common (RFC 1142 section 7.1.3). So between them only Level 2 comes up. c0 runs no Level 1 at all.
-3. **Inspect b1, IS-IS neighbors.** The Area column gives each neighbor's area: 49.0000 for c0, 49.0002 for b2, 49.0001 for s1 and r1.
+2. **b1's IS-IS neighbors.** Four: c0 on eth1 and b2 on eth2 at L2, s1 on eth3 and r1 on eth4 at L1. r1 has two, b1 and s1, both at L1. A border is Level 1-2, but b1 and b2 are in different areas, and Level 1 needs an area in common (RFC 1142 section 7.1.3). So between them only Level 2 comes up. c0 runs no Level 1 at all.
+3. **The same table, by area.** The Area column gives each neighbor's area: 49.0000 for c0, 49.0002 for b2, 49.0001 for s1 and r1.
 4. **b1's IS-IS LSPs.** Two databases. Level 1 holds 12 LSPs: b1, r1, s1, and the nine of s1's grid, r1c1 to r3c3. Level 2 holds 4, c0's and one per border. b1's own Level 1 LSP, b1.00-00, reads 1/0/0 under ATT/P/OL: the attached bit, set because b1 reaches another area (section 7.2.9.2). Its Level 2 LSP has no attached bit.
 5. **Inspect r1, IS-IS LSPs.** The same 12 Level 1 LSPs, and no Level 2. r1 never sees areas 2 and 3.
 6. **r1's IS-IS routes.** 23 routes, all Level 1: its own area, and 0.0.0.0/0 at metric 10 via 10.1.1.1 on eth1, which is b1. That default route comes from b1's attached bit. There is no route to 10.202.0.0 or 10.203.0.0.
 7. **Inspect b2, IS-IS routes.** 89 routes: 22 at Level 1, its own area, and 67 at Level 2, 22 for each area and c0's loopback. Filter on 10.201.0.9, r3c3's loopback in area 1: 70 at Level 2 via 10.0.12.1, which is b1. b1 reaches it at 60 inside area 1 (b1 to s1, s1 to r1c1, four grid hops) and says so in its Level 2 LSP; b2 adds 10 for its link to b1. Area 2's own prefixes show at Level 2 with no next hop, as `(own)`: b2 puts them in its own Level 2 LSP.
 8. **The Map's Path, r1 from 10.255.0.21 to 10.255.0.22.** Out r1, b1, b2, r2, and back r2, b2, b1, r1: r1 leaves by its default route. A path to the grid, say r1 to 10.203.0.9, stops at s3: the simulated systems forward nothing.
-9. **s1's card, Simulated area.** The grid that s1 floods: nine systems, r1c1 to r3c3, with 10.201.0.1 to 10.201.0.9 on them.
+9. **The simulated area.** Click the cloud beside s1 to see the grid it floods: nine systems, r1c1 to r3c3, with 10.201.0.1 to 10.201.0.9 on them.
 10. **The Events pane.** The routers' recent events, newest last: each LSP stored, each SPF run, each route added, changed or removed, with the LSP that caused it.
 
 ### Running the walkthrough scenario
