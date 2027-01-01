@@ -16,7 +16,7 @@ FROM ruby:${RUBY_VERSION}-slim AS base
 LABEL org.opencontainers.image.title="isis4r" \
       org.opencontainers.image.description="A programmable IS-IS router and protocol testing platform" \
       org.opencontainers.image.source="https://github.com/jeanmichel-gh/isis" \
-      org.opencontainers.image.licenses="GPL-3.0-or-later"
+      org.opencontainers.image.licenses="BSD-2-Clause"
 
 WORKDIR /app
 COPY --from=datalink-socket lib/ /datalink-socket/lib/

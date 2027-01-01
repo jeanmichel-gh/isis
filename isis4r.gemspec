@@ -15,7 +15,7 @@ Gem::Specification.new do |spec|
     datalink-socket.
   DESC
   spec.homepage = "https://github.com/jeanmichel-gh/isis"
-  spec.licenses = ["GPL-3.0-or-later", "Ruby"]
+  spec.license = "BSD-2-Clause"
   # 3.2, as bfd4r requires (bfd4r #10).
   spec.required_ruby_version = ">= 3.2"
 
@@ -26,8 +26,7 @@ Gem::Specification.new do |spec|
     "lib/**/*.rb",
     "exe/*",
     "README.md",
-    "LICENSE*",
-    "COPYING"
+    "LICENSE*"
   ]
   spec.bindir = "exe"
   spec.executables = Dir["exe/*"].map { |f| File.basename(f) }
