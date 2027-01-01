@@ -2387,8 +2387,8 @@ buffer size (clauses 8.2.3 c and 8.4.1, `HelloPadding`, 2026-12-03), as
 FRR 10.7.1 pads them, with per interface `hello_padding` as FRR's `isis
 hello padding`.
 The gem has not been
-published. It is licensed as bgp4r is, GPLv3 or later, or the conditions in
-`LICENSE.txt`. Update this paragraph when that changes.
+published. It is BSD 2-Clause (the owner, 2027-01-01, for every
+protocol repository). Update this paragraph when that changes.
 
 ### Phase 1, minimal speaker
 
@@ -2816,6 +2816,9 @@ later decision may change one.
 * Premise: a protocol test that fails on a real router is debugged from
   its log. Without a reason in the log, the only way to find out is to
   rerun it under a debugger, which is not possible against FRR on a VM.
+
+**2027-01-01. License: BSD 2-Clause**, the owner's choice for every
+protocol repository. It replaces the decision below.
 
 **2026-10-31. License: the same terms as bgp4r, for now.**
 
